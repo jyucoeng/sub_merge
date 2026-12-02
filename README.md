@@ -50,6 +50,72 @@
 
 以后 push 到这个仓库的 main 分支，Pages 会自动重新部署；只改变量或绑定时要手动 Retry 一次。
 
+### 方式 B2：Direct Upload 型 Pages + GitHub Actions 自动部署（本仓库现在用的）
+
+**为什么需要这一种**：如果 Pages 项目不是用 *Connect to Git* 建的（源类型是 **Direct Upload**，比如用 `wrangler pages deploy` 或网页上传建出来的），Cloudflare 就不会监听 GitHub，push 不会自动部署。而且这种项目**没法事后改成 Git 源**，API 会直接拒绝：
+
+```json
+{ "success": false, "errors": [{ "code": 8000069,
+  "message": "You cannot update the `source` object in a Direct Uploads project." }] }
+```
+
+替代方案就是让 GitHub Actions 替你去跑 `wrangler pages deploy`，效果一样：**push 到 main → 约 30 秒后线上更新**。
+
+![push 之后自动部署的流程](docs/images/auto-deploy-flow.svg)
+
+实际跑通的一次（测试 → 构建 → 部署，29 秒）：
+
+![GitHub Actions 运行成功](docs/images/actions-success.png)
+
+#### 一次性配置（约 5 分钟，配完就不用管了）
+
+1. **准备 Pages 项目**：Dashboard → **Workers & Pages → Create → Pages → Upload assets**，名字填 `sub-merge`（或用 `wrangler pages project create sub-merge`）。哪怕先传一个空目录也行，后面 Actions 会覆盖。
+2. **建 API Token**：右上头像 → **My Profile → API Tokens → Create Token → Create Custom Token**，只给两条权限：
+
+   | Permissions | 值 |
+   | --- | --- |
+   | Account | **Cloudflare Pages: Edit** |
+   | Account | **Account Settings: Read**（wrangler 解析账号用） |
+
+   Account Resources 选 **Include → 你的账号**；`TTL` 选 **No expiration**（永不过期，省得以后重配）。
+   官方截图/步骤：<https://developers.cloudflare.com/fundamentals/api/get-started/create-token/>（用 **Create Custom Token** 那条路径）
+3. **把 Token 存进仓库 Secret**：仓库 → **Settings → Secrets and variables → Actions → New repository secret**，加两条：
+
+   | Name | Secret |
+   | --- | --- |
+   | `CLOUDFLARE_API_TOKEN` | 第 2 步复制的 Token |
+   | `CLOUDFLARE_ACCOUNT_ID` | Dashboard 地址里的账号 ID：`dash.cloudflare.com/<这串>`，形如 `a865763f18a096a9b71dbfc1c2dc4ea6` |
+
+4. **工作流已在本仓库里**：[`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)，不用改。它做三件事：`node --test`（93 个用例）→ `node scripts/build-pages.mjs` → `wrangler pages deploy dist-pages --project-name=sub-merge --branch=main`。
+
+#### 验证
+
+```bash
+git commit --allow-empty -m "ci: 试一下自动部署"
+git push
+# 等 30 秒，然后：
+curl https://<你的域名>/health        # version 应该已经变了
+```
+
+Actions 日志里应该能看到这两行：
+
+```
+构建版本： const VERSION = "2.4.90"
+✨ Deployment complete! Take a peek over at https://<hash>.sub-merge-asm.pages.dev
+```
+
+#### 常见问题
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| `Authentication error [code: 10000]` | Token 权限少给了 `Cloudflare Pages: Edit`，重建一个 |
+| `Could not route to /accounts/.../pages/projects` | `CLOUDFLARE_ACCOUNT_ID` 填错，或 Token 的账号范围没勾这个账号 |
+| 部署成功但站点 `env.DB is undefined` | D1 绑定没加：项目 → **Settings → Bindings → Add → D1 database**，名字必须叫 `DB` |
+| Actions 绿了但版本没变 | 看有没有 push 到 `main`（工作流只监听 `main`），或者 Pages 缓存：`⌘⇧R` 强刷 |
+| 想手动跑一次 | 仓库 **Actions → Deploy to Cloudflare Pages → Run workflow** |
+
+> **安全**：这个 Token 只有 Pages 的写权限，不碰 DNS、不碰账单。仓库即使是 public 也没关系——GitHub Secrets 对来自 fork 的 PR 不可读，日志里也会自动打码（`CLOUDFLARE_API_TOKEN: ***`）。吊销它之后 Actions 立刻失效，重新建一个替换 Secret 即可。
+
 ---
 
 ## 2. 环境变量
