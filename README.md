@@ -84,7 +84,7 @@
    | Name | Secret |
    | --- | --- |
    | `CLOUDFLARE_API_TOKEN` | 第 2 步复制的 Token |
-   | `CLOUDFLARE_ACCOUNT_ID` | Dashboard 地址里的账号 ID：`dash.cloudflare.com/<这串>`，形如 `a865763f18a096a9b71dbfc1c2dc4ea6` |
+   | `CLOUDFLARE_ACCOUNT_ID` | Dashboard 地址里的账号 ID：`dash.cloudflare.com/<这串>`，形如 `a865763f18a096a9b71dbfc1c2000ea6` |
 
 4. **工作流已在本仓库里**：[`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)，不用改。它做三件事：`node --test`（93 个用例）→ `node scripts/build-pages.mjs` → `wrangler pages deploy dist-pages --project-name=sub-merge --branch=main`。
 
