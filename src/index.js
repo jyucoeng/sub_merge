@@ -26,7 +26,7 @@
  *     目前只存 machine_order -> JSON 数组
  */
 
-const VERSION = "2.4.92";
+const VERSION = "2.4.93";
 const MAX_BODY = 512 * 1024;
 /* 单条节点 link 的长度上限：和 putNodeConfig 里 parseLink 的 8192 保持一致。
    旧版档案成员用 2000，vless-reality 带 pqv（后量子参数）时一条 link 就 2.9KB，
@@ -883,6 +883,15 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
   var ROLE = null;
   var state = { machines: [], current: "", nodes: [], autoNodes: [], autoOrder: [], autoDirty: false, dragKey: "", sources: [], sub: { machines: [], disabled: [], draft: [], search: "", protos: [], machinesF: [], tunnel: "", sources: [] }, presets: [], links: [], presetSearch: "", presetEdit: null, editingMachine: "", orderDirty: false, sortKey: "", sortDir: 1, machineSearch: "", machinePick: {} };
   var $ = function (id) { return document.getElementById(id); };
+
+  /* 删除要额外核对 SUB_TOKEN（登录会话不够）：DELETE 的四个入口和批量删除都从这里拼，
+     没拿到 token 就显式报错，别等后端 403 才让用户猜。 */
+  function delAuthQuery() { return SUB_TOKEN ? "?token=" + encodeURIComponent(SUB_TOKEN) : ""; }
+  function delAuthMissing(el) {
+    if (SUB_TOKEN) return false;
+    if (el) { el.textContent = "还没拿到 SUB_TOKEN（会话里没带回来），刷新页面再试"; el.className = "status err"; }
+    return true;
+  }
 
   function api(path, opts) {
     opts = opts || {};
@@ -2290,7 +2299,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       var del = trashButton("删除档案「" + item.name + "」：链接会立刻失效", "删除档案");
       del.onclick = function () {
         if (typeof confirm === "function" && !confirm("删除档案「" + item.name + "」？链接会立刻失效。")) return;
-        api("/presets/" + encodeURIComponent(item.name), { method: "DELETE" })
+        api("/presets/" + encodeURIComponent(item.name) + delAuthQuery(), { method: "DELETE" })
           .then(function () {
             presetStatus("已删除 " + item.name, true);
             if (state.presetEdit && state.presetEdit.name === item.name) closePresetEditor();
@@ -2308,7 +2317,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
         if (shortBtn.setAttribute) shortBtn.setAttribute("aria-label", "收回档案短链 /s/" + sl.code);
         shortBtn.onclick = function () {
           if (!confirm("收回短链 /s/" + sl.code + " ？这个地址马上失效；档案和长链接都不受影响，随时可以再生成一条。")) return;
-          api("/links/" + encodeURIComponent(sl.code), { method: "DELETE" })
+          api("/links/" + encodeURIComponent(sl.code) + delAuthQuery(), { method: "DELETE" })
             .then(function () { setLinkView("p:" + item.name, "long"); loadPresets(true); })
             .catch(function (err) { presetStatus(err.message, false); });
         };
@@ -2907,8 +2916,9 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       delM.title = "删除该机器：上报内容和手动配置都会一起删掉";
       if (delM.setAttribute) delM.setAttribute("aria-label", "删除机器");
       delM.onclick = function () {
+        if (delAuthMissing($("order-status"))) return;
         if (!confirm("删除机器 " + m.machine + "？上报内容和手动配置都会一起删掉。")) return;
-        api("/machines/" + encodeURIComponent(m.machine), { method: "DELETE" }).then(function (data) {
+        api("/machines/" + encodeURIComponent(m.machine) + delAuthQuery(), { method: "DELETE" }).then(function (data) {
           var tip = $("order-status");
           var gone = (data && data.presets) || [];
           var dead = (data && data.links) || [];
@@ -3017,7 +3027,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
           if (btn.setAttribute) btn.setAttribute("aria-label", "收回 " + fmt + " 格式的短链 /s/" + sl.code);
           btn.onclick = function () {
             if (!confirm("收回短链 /s/" + sl.code + " ？这个地址马上失效；订阅本身还在，长链接照旧可用，随时可以再生成一条。")) return;
-            api("/links/" + encodeURIComponent(sl.code), { method: "DELETE" })
+            api("/links/" + encodeURIComponent(sl.code) + delAuthQuery(), { method: "DELETE" })
               .then(function () { setLinkView("all:" + fmt, "long"); return loadPresets(true); })
               .catch(function (e) { setStatus("删除短链失败：" + e.message, false); });
           };
@@ -3310,6 +3320,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       .map(function (m) { return m.machine; });
     if (!names.length) { el.textContent = "先在机器列表最左边勾选要删的机器"; el.className = "status err"; return; }
     var brief = names.slice(0, 12).join("、") + (names.length > 12 ? " 等 " + names.length + " 台" : "");
+    if (delAuthMissing(el)) return;
     if (!window.confirm("删除勾选的 " + names.length + " 台机器？" + String.fromCharCode(10, 10) + brief
       + String.fromCharCode(10, 10) + "上报内容和手动配置都会一起删掉，删完不可恢复。")) return;
     btn._busy = 1; syncPickUI();
@@ -3333,8 +3344,8 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       sent += batch.length;
       el.textContent = "正在删除 " + Math.min(sent, names.length) + " / " + names.length + " 台…";
       el.className = "status";
-      return api("/machines/bulk-delete", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ machines: batch }),
+      return api("/machines/bulk-delete" + delAuthQuery(), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ machines: batch, token: SUB_TOKEN }),
       }).then(function (data) {
         var gone = (data && data.presets) || [];
         if (gone.length) orphanPresets = orphanPresets.concat(gone);
@@ -3997,6 +4008,8 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     session = await sessionOf(request, env);
     if (!session) return unauthorized();
+    /* 所有 DELETE 都再过一道 SUB_TOKEN：会话能读能改，但删东西不认会话 */
+    if (request.method === "DELETE" && !deleteTokenOk(env, request)) return deleteTokenRequired();
 
   }
 
@@ -4410,6 +4423,8 @@ async function handleRequest(request, env) {
     if (request.method !== "POST") return methodNotAllowed("POST");
     let body = null;
     try { body = await request.json(); } catch (err) { return json({ ok: false, error: "invalid JSON body" }, 400); }
+    /* 批量删除是 POST（不是 DELETE），入口那层拦不到，这里单独核对同一把令牌 */
+    if (!deleteTokenOk(env, request, body)) return deleteTokenRequired();
     return deleteMachinesBulk(env, (body && body.machines) || []);
   }
 
@@ -4532,6 +4547,32 @@ function bearerOf(request) {
   const header = request.headers.get("authorization") || "";
   const m = header.match(/^Bearer\s+(.+)$/i);
   return m ? m[1].trim() : "";
+}
+
+/* 删除是不可逆的：删库、删档案、删短链、删上报来源都是 DELETE。
+   光有登录会话（Bearer sk1.*，可能是别人抓到的、或页面被顺手点）不够，
+   还要再核对一把长期口令 SUB_TOKEN —— 脚本照旧可以直接 Bearer <SUB_TOKEN>，
+   界面上则统一从 ?token= 参数带（DELETE 不带 body，POST 批量删除也可以放 JSON 里的 token）。
+   会话 token 永远不当删除口令用。 */
+function deleteTokenOf(request, body) {
+  let provided = "";
+  try { provided = new URL(request.url).searchParams.get("token") || ""; } catch (err) { provided = ""; }
+  if (!provided && body && typeof body.token === "string") provided = body.token;
+  if (!provided) provided = bearerOf(request);
+  return String(provided || "");
+}
+function deleteTokenOk(env, request, body) {
+  const want = authToken(env);
+  const got = deleteTokenOf(request, body);
+  if (!want || !got) return false;
+  if (/^sk1\./i.test(got)) return false;
+  return checkToken(got, want);
+}
+function deleteTokenRequired() {
+  return json({
+    ok: false,
+    error: "删除要先核对 SUB_TOKEN：请求带上 ?token=<SUB_TOKEN>（或 Bearer <SUB_TOKEN>，POST 也可以放 JSON 的 token 字段）；登录会话本身不够",
+  }, 403);
 }
 // 管理员口令只从 Cloudflare 后台（环境变量）读，
 // 界面上不放“改密码”，免得拿到会话的人顺手把主人关在门外。

@@ -123,4 +123,19 @@ python3 scripts/report.py --base https://sub.example.com --token "$REPORT_TOKEN"
 1. 节点进这台机器的 **② 自动上报**（只读快照），立刻出现在「订阅中的节点」里，并按机器的排序位进入 `/sub/all/<token>`。
 2. ① 手动层不受影响：如果这台机器已经有手动节点，合并时**手动在前、自动在后**，按链接去重。
 3. 同一个 `source` 再次上报会**覆盖**上一次内容（没有历史版本）；`hash` 相同则直接跳过写入。
-4. 想撤掉某个来源的自动层：`DELETE /api/v1/machines/<机器名>/sources/<来源名>`（需要登录 token）。
+4. 想撤掉某个来源的自动层：`DELETE /api/v1/machines/<机器名>/sources/<来源名>`。
+
+## 删除类接口都要再核对 token
+
+`DELETE` 和批量删除都是不可逆操作，**光有登录会话不够**：除了 `Authorization: Bearer <会话或 token>`，还必须带上长期口令 `SUB_TOKEN`（面板里也叫订阅 token）：
+
+```bash
+curl -X DELETE "https://<域名>/api/v1/machines/<机器名>?token=$SUB_TOKEN" \
+  -H "Authorization: Bearer $SUB_TOKEN"
+# 批量删除（一次最多 200 台）
+curl -X POST "https://<域名>/api/v1/machines/bulk-delete?token=$SUB_TOKEN" \
+  -H "Authorization: Bearer $SUB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"machines":["机器A","机器B"]}'
+```
+
+没有 token 或 token 不对一律 `403`（不是 `401`，免得把已经登录的界面踢出去）。脚本继续用 `Bearer <SUB_TOKEN>` 也能过；界面上是自动从 `?token=` 带的。

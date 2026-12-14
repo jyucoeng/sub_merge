@@ -3012,3 +3012,34 @@ test("批量删除：一次请求删多台，顺带清档案、短链和机器�
   res = await call(env, "GET", "/api/v1/machines/bulk-delete", null, auth);
   assert.equal(res.status, 405, "批量删除只收 POST");
 });
+
+test("删除要先核对 SUB_TOKEN：光有登录会话不能删", async () => {
+  /* DELETE 是不可逆的：会话（Bearer sk1.*）被抓到、或者页面被顺手点一下，
+     不应该就能清库。所有 DELETE 和批量删除的 POST 都额外要求 SUB_TOKEN，
+     脚本照旧用 Bearer <SUB_TOKEN>，界面从 ?token= 带。 */
+  const env = makeEnv({ ADMIN_PASSWORD: "admin-pass-del" });
+  const json = { "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@1.1.1.1:443?security=reality&sni=a.com&pbk=x&sid=1&type=tcp#guarded";
+  const login = await (await call(env, "POST", "/api/v1/auth/login", JSON.stringify({ password: "admin-pass-del" }), json)).json();
+  const session = { authorization: `Bearer ${login.token}` };
+  await call(env, "PUT", "/api/v1/nodes/guarded", JSON.stringify({ nodes: [{ link }] }), { ...session, "content-type": "application/json" });
+  await call(env, "PUT", "/api/v1/nodes/guarded2", JSON.stringify({ nodes: [{ link }] }), { ...session, "content-type": "application/json" });
+
+  let res = await call(env, "DELETE", "/api/v1/machines/guarded", null, session);
+  assert.equal(res.status, 403, "只有会话 token 不能删单台");
+  assert.match((await res.json()).error, /SUB_TOKEN/);
+  let left = (await (await call(env, "GET", "/api/v1/machines", null, session)).json()).machines || [];
+  assert.ok(left.some((m) => m.machine === "guarded"), "拒绝之后数据必须还在");
+
+  res = await call(env, "POST", "/api/v1/machines/bulk-delete", JSON.stringify({ machines: ["guarded"] }), { ...session, "content-type": "application/json" });
+  assert.equal(res.status, 403, "批量删除同样不认会话");
+
+  res = await call(env, "DELETE", `/api/v1/machines/guarded?token=${encodeURIComponent(TOKEN)}`, null, session);
+  assert.equal(res.status, 200, "带上 ?token=<SUB_TOKEN> 才允许");
+
+  res = await call(env, "POST", `/api/v1/machines/bulk-delete?token=${encodeURIComponent(TOKEN)}`, JSON.stringify({ machines: ["guarded2"] }), { ...session, "content-type": "application/json" });
+  assert.equal(res.status, 200, "批量删除带 query 也能过");
+
+  const err = await call(env, "DELETE", "/api/v1/machines/none?token=wrong-token", null, session);
+  assert.equal(err.status, 403, "token 错了照样拒绝");
+});
