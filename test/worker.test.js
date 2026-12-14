@@ -2973,3 +2973,42 @@ test("reading nodes on a pre-existing database without the new column heals itse
   assert.equal(panel.auto_nodes.length, 1, "原有的上报节点还在");
   assert.deepEqual(panel.auto_order, [], "补出来的列默认空数组");
 });
+
+test("批量删除：一次请求删多台，顺带清档案、短链和机器顺序", async () => {
+  /* 逐台 DELETE 的代价不在删除本身，而在每台都要把 presets / links 整表扫一遍、
+     再各读写一次 machine_order 和全局排除清单。批量接口把这些全局步骤只做一次，
+     行为要和单台删除一致：只含被删机器的档案一起删，顺序里也要摘掉。 */
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@1.1.1.1:443?security=reality&sni=a.com&pbk=x&sid=1&type=tcp#n1";
+  for (const name of ["bulk-a", "bulk-b", "bulk-keep"]) {
+    await call(env, "PUT", `/api/v1/nodes/${name}`, JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  }
+  await call(env, "PUT", "/api/v1/presets/lonely", JSON.stringify({ machines: ["bulk-a"], create: true }), jsonAuth);
+  await call(env, "PUT", "/api/v1/presets/both", JSON.stringify({ machines: ["bulk-a", "bulk-keep"], create: true }), jsonAuth);
+  await call(env, "PUT", "/api/v1/machines/order", JSON.stringify({ machines: ["bulk-a", "bulk-b", "bulk-keep"] }), jsonAuth);
+
+  let res = await call(env, "POST", "/api/v1/machines/bulk-delete", JSON.stringify({ machines: ["bulk-a", "bulk-b"] }));
+  assert.equal(res.status, 401, "没有 token 不能删");
+
+  res = await call(env, "POST", "/api/v1/machines/bulk-delete", JSON.stringify({ machines: ["bulk-a", "bulk-b", "bulk-a", "..bad name..", "ghost"] }), jsonAuth);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.deepEqual(data.deleted, ["bulk-a", "bulk-b"], "重复的、非法名字、不存在的机器都跳过");
+  assert.equal(data.skipped, 3, "跳过的三个：重复一次、非法名字、不存在的机器");
+  assert.deepEqual(data.presets, ["lonely"], "只含被删机器的档案一起删掉");
+
+  const machines = (await (await call(env, "GET", "/api/v1/machines", null, auth)).json()).machines || [];
+  assert.deepEqual(machines.map((m) => m.machine), ["bulk-keep"], "剩下的机器不受影响");
+
+  const order = (await (await call(env, "GET", "/api/v1/machines/order", null, auth)).json()).machine_order;
+  assert.deepEqual(order, ["bulk-keep"], "机器顺序里也要把删掉的摘掉");
+
+  const presets = (await (await call(env, "GET", "/api/v1/presets", null, auth)).json()).presets || [];
+  assert.deepEqual(presets.map((p) => p.name), ["both"], "还有别的机器的档案留着");
+  assert.deepEqual(presets[0].machines, ["bulk-keep"], "档案里只剩没被删的那台");
+
+  res = await call(env, "GET", "/api/v1/machines/bulk-delete", null, auth);
+  assert.equal(res.status, 405, "批量删除只收 POST");
+});
