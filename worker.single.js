@@ -33,7 +33,7 @@
  *     目前只存 machine_order -> JSON 数组
  */
 
-const VERSION = "2.4.90";
+const VERSION = "2.4.94";
 const MAX_BODY = 512 * 1024;
 /* 单条节点 link 的长度上限：和 putNodeConfig 里 parseLink 的 8192 保持一致。
    旧版档案成员用 2000，vless-reality 带 pqv（后量子参数）时一条 link 就 2.9KB，
@@ -466,13 +466,19 @@ textarea:focus{border-color:var(--acc)}
 .node button.edge{font-weight:600;letter-spacing:0;font-size:11px;padding-left:0;padding-right:0}
 .node button.jump:hover:not(:disabled){color:var(--acc);border-color:var(--acc);background:var(--accbg)}
 .machine.sorted .idx-input{cursor:not-allowed;opacity:.55}
-.machine{display:grid;grid-template-columns:46px minmax(0,1fr) minmax(104px,auto) 34px 34px 34px 72px 44px;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--ink);content-visibility:auto;contain-intrinsic-size:auto 46px}
+.machine{display:grid;grid-template-columns:24px 46px minmax(0,1fr) minmax(104px,auto) 34px 34px 34px 72px 44px;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--ink);content-visibility:auto;contain-intrinsic-size:auto 46px}
 /* 机器列表的表头：和机器行同一套栅格，像真表格的一行表头，而不是一排胶囊按钮 */
-.mlist-head{display:grid;grid-template-columns:46px minmax(0,1fr) minmax(104px,auto) 34px 34px 34px 72px 44px;gap:8px;align-items:center;margin-top:12px;padding:5px 10px;border:1px solid var(--line);border-bottom:none;border-radius:10px 10px 0 0;background:var(--soft);font-size:12px;color:var(--sub);letter-spacing:.02em}
+.mlist-head{display:grid;grid-template-columns:24px 46px minmax(0,1fr) minmax(104px,auto) 34px 34px 34px 72px 44px;gap:8px;align-items:center;margin-top:12px;padding:5px 10px;border:1px solid var(--line);border-bottom:none;border-radius:10px 10px 0 0;background:var(--soft);font-size:12px;color:var(--sub);letter-spacing:.02em}
 .mlist-head .h{background:none;border:0;padding:2px 4px;font:inherit;font-size:12px;color:inherit;cursor:pointer;border-radius:6px;text-align:left;white-space:nowrap}
 .mlist-head .h:hover{background:var(--chip);color:var(--ink)}
 .mlist-head .h.on{color:var(--acc);font-weight:600}
 .mlist-head .c-idx{opacity:.7;cursor:default;text-align:center}
+/* 批量删除用的勾选框：机器行最左一列，表头那颗是全选当前列表。
+   和下面表头的排序键分开——勾选是「挑东西」，表头字是「换看法」。 */
+.machine .pick,.mlist-head .c-sel input{width:15px;height:15px;margin:0;accent-color:var(--acc);cursor:pointer;justify-self:center}
+.machine .pick{order:-1}
+.machine.picked{border-color:var(--accline);background:var(--accbg)}
+.mlist-head .c-sel{display:flex;align-items:center;justify-content:center}
 .machine .idx-input{text-align:center}
 .mlist-head .c-name{display:flex;gap:8px;align-items:center;min-width:0}
 .mlist-head .c-name .h[data-k="region"]{flex:0 0 auto}
@@ -481,7 +487,7 @@ textarea:focus{border-color:var(--acc)}
 .mlist-head .c-meta{display:flex;gap:12px;justify-content:space-between;align-items:center;width:100%}
 /* 这是「退出排序 + 解锁调整」的动作按钮，不是又一个排序键。
    表头其他键是次要色的字，这里给实心强调底色，一眼就分得开。 */
-.mlist-head .c-reset{grid-column:5 / -1;justify-self:end;background:linear-gradient(#f9a63a,#e8820a);border:1px solid #c9700a;border-radius:999px;padding:5px 14px;font:inherit;font-size:12px;font-weight:700;line-height:1.2;letter-spacing:.02em;color:#3a1f00;cursor:pointer;box-shadow:0 2px 10px rgba(232,130,10,.42),inset 0 1px 0 rgba(255,255,255,.4);text-shadow:0 1px 0 rgba(255,255,255,.25)}
+.mlist-head .c-reset{grid-column:6 / -1;justify-self:end;background:linear-gradient(#f9a63a,#e8820a);border:1px solid #c9700a;border-radius:999px;padding:5px 14px;font:inherit;font-size:12px;font-weight:700;line-height:1.2;letter-spacing:.02em;color:#3a1f00;cursor:pointer;box-shadow:0 2px 10px rgba(232,130,10,.42),inset 0 1px 0 rgba(255,255,255,.4);text-shadow:0 1px 0 rgba(255,255,255,.25)}
 .mlist-head .c-reset:hover{filter:brightness(1.06);box-shadow:0 3px 14px rgba(232,130,10,.6),inset 0 1px 0 rgba(255,255,255,.4)}
 .mlist-head .c-reset:active{transform:translateY(1px)}
 [data-theme="dark"] .mlist-head .c-reset{color:#2a1700;box-shadow:0 2px 12px rgba(232,130,10,.55),inset 0 1px 0 rgba(255,255,255,.35)}
@@ -494,6 +500,7 @@ textarea:focus{border-color:var(--acc)}
      锁定按钮单独占一行通栏，不然它会把四个键顶散。 */
   .mlist-head{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:7px 9px;border-radius:10px}
   .mlist-head .c-idx{display:none}
+  .mlist-head .c-sel{flex:0 0 auto;justify-content:flex-start}
   .mlist-head .c-name,.mlist-head .c-meta{flex:0 1 auto;min-width:0;gap:8px;justify-content:flex-start;width:auto}
   .mlist-head .h{white-space:nowrap;padding:2px 3px;font-size:11.5px}
   .mlist-head .c-reset{flex:1 1 100%;justify-self:auto;width:100%;text-align:center;font-size:11.5px;padding:4px 10px;margin-top:2px}
@@ -537,7 +544,7 @@ textarea:focus{border-color:var(--acc)}
 @media(max-width:850px){.clash-row.group-row,.clash-row.rule-row{grid-template-columns:1fr 96px}}
 /* 窄屏：头部标题和右侧控件（主题/角色/版本/退出）必须分行，否则 .top 是 nowrap 的
    flex，右侧 .row 被挤成很窄一列、内部换行后压到标题上，看着就是"样式错乱"。 */
-@media(max-width:720px){.top{flex-wrap:wrap;align-items:flex-start;gap:10px}.top>div{min-width:0}.top>div:first-child{flex:1 1 100%}.top .row{flex:0 0 100%;flex-wrap:wrap;gap:8px}.top .row button{padding:7px 11px}.top .row .tag,.top .row .ver{flex:0 0 auto}.machine{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.machine .idx-input{width:46px;flex:0 0 46px}.machine .mname{flex:1 1 140px;min-width:0;word-break:keep-all}.machine .mcount{flex:1 1 100%;order:9}.machine .edit{order:8}.machine button{padding:6px 9px}.wrap{padding:16px 12px}}
+@media(max-width:720px){.top{flex-wrap:wrap;align-items:flex-start;gap:10px}.top>div{min-width:0}.top>div:first-child{flex:1 1 100%}.top .row{flex:0 0 100%;flex-wrap:wrap;gap:8px}.top .row button{padding:7px 11px}.top .row .tag,.top .row .ver{flex:0 0 auto}.machine{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.machine .pick{flex:0 0 auto;order:-1}.machine .idx-input{width:46px;flex:0 0 46px}.machine .mname{flex:1 1 140px;min-width:0;word-break:keep-all}.machine .mcount{flex:1 1 100%;order:9}.machine .edit{order:8}.machine button{padding:6px 9px}.wrap{padding:16px 12px}}
 code{font:12px ui-monospace,Consolas,monospace;color:#1d4ed8;word-break:break-all}
 .protocols{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .proto{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);font:13px system-ui;cursor:pointer;transition:.12s}
@@ -712,6 +719,7 @@ body.locked .wrap{display:none}
 <div>· <b>保存过</b>「保存机器顺序」→ 完全按你排的来，序号 1 在最前；之后才上报进来的新机器，排在最后。</div>
 <div>· 每行右边是 <b>Top</b> / <b>↑</b> / <b>↓</b> 和序号输入框：<b>Top</b> 一步挪到第 1 位，↑↓ 一次挪一位，序号可以填「想去的第几位」。改完都要点「保存机器顺序」才写库。</div>
 <div>· <b>清掉机器自定义排序</b> → 丢掉保存过的顺序，回到上面那套按地区 rk 自动排（不用先点保存，点完立即生效）。</div>
+<div>· <b>删除所选机器</b> → 列表最左的方框勾几台（表头那颗方框是全选当前列表，有搜索时只算筛出来的），点这颗按钮一次删掉；删前还会再确认一次，上报内容和手动配置都会一起删。单台的删除仍用每行右边的垃圾桶。</div>
 <div>· <b>从没保存过</b> → 按机器名里认出的地区排，数字小的在前：</div>
 <pre>香港 10   韩国 20   日本 30    新加坡 40   亚洲其他 50
 美国 60   德国 70   欧洲其他 80  美洲其他 90  认不出 100</pre>
@@ -756,7 +764,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
 
 </div>
 <div id="machine-list" class="machine-list"></div>
-<div class="row admin-only" style="margin-top:12px"><button id="save-machine-order" class="primary" type="button">保存机器顺序</button><button id="reset-machine-order" type="button" disabled title="放弃这次改动，回到上次保存的顺序">撤销改动</button><button id="default-machine-order" type="button" title="清掉保存过的机器自定义排序，回到按机器名里的地区自动排（香港→韩国→日本→新加坡→亚洲其他→美国→德国→欧洲其他→美洲其他→认不出的垫底）">清掉机器自定义排序</button></div>
+<div class="row admin-only" style="margin-top:12px"><button id="save-machine-order" class="primary" type="button">保存机器顺序</button><button id="reset-machine-order" type="button" disabled title="放弃这次改动，回到上次保存的顺序">撤销改动</button><button id="default-machine-order" type="button" title="清掉保存过的机器自定义排序，回到按机器名里的地区自动排（香港→韩国→日本→新加坡→亚洲其他→美国→德国→欧洲其他→美洲其他→认不出的垫底）">清掉机器自定义排序</button><button id="bulk-del-machine" class="danger" type="button" disabled title="先在上面勾选机器（每行最左的方框，表头那颗是全选当前列表），再点这里一次删掉">删除所选机器</button></div>
 <div id="order-status" class="status"></div>
 </section>
 
@@ -871,7 +879,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
 <div class="subrow"><span class="tip">Clash / Mihomo 完整配置</span><code id="url-clash"></code><button data-copy="url-clash" type="button">复制</button><button data-shortfmt="clash" id="short-url-clash" class="shortlink" type="button">短链</button><button data-linkview="clash" id="unshort-url-clash" class="linkview" type="button" style="display:none">换长链</button></div>
 <div class="subrow"><span class="tip">Clash 节点片段</span><code id="url-proxies"></code><button data-copy="url-proxies" type="button">复制</button><button data-shortfmt="proxies" id="short-url-proxies" class="shortlink" type="button">短链</button><button data-linkview="proxies" id="unshort-url-proxies" class="linkview" type="button" style="display:none">换长链</button></div>
 <div class="subrow"><span class="tip">sing-box</span><code id="url-singbox"></code><button data-copy="url-singbox" type="button">复制</button><button data-shortfmt="singbox" id="short-url-singbox" class="shortlink" type="button">短链</button><button data-linkview="singbox" id="unshort-url-singbox" class="linkview" type="button" style="display:none">换长链</button></div>
-<div class="hint" style="margin-top:12px">要按机器挑节点，或者要一条固定不变的地址，就用下面的「订阅档案」（存成一条固定短链接）；只想临时筛一次，可以直接往上面的链接后面加参数：<code>?proto=hy2,vless-reality</code>（<code>vless</code> 会命中它的全部细分）、<code>&amp;tunnel=fixed|temp</code>（只留 argo 隧道节点，固定域名还是临时 <code>*.trycloudflare.com</code>）。注意「通用 base64」那条本身没有 <code>?</code>，用它的时候写成 <code>?proto=…</code>；另外三条已经带了 <code>?format=</code>，要接 <code>&amp;</code>。两个参数可以一起用，档案短链不支持临时加参数。</div>
+<div class="hint" style="margin-top:12px">要按机器挑节点，或者要一条固定不变的地址，就用下面的「订阅档案」（存成一条固定短链接）；只想临时筛一次，可以直接往上面的链接后面加参数：<code>?proto=hy2,vless-ws</code>（<code>vless</code> 会命中它的全部细分；接入方式也自动成为细分：<code>vless-ws</code> / <code>vless-xhttp</code> / <code>trojan-ws</code> …）、<code>&amp;tunnel=fixed|temp</code>（只留 argo 隧道节点，固定域名还是临时 <code>*.trycloudflare.com</code>）。注意「通用 base64」那条本身没有 <code>?</code>，用它的时候写成 <code>?proto=…</code>；另外三条已经带了 <code>?format=</code>，要接 <code>&amp;</code>。两个参数可以一起用，档案短链不支持临时加参数。</div>
 <div class="hint">也可以显式使用 <code>?format=clash</code>（完整配置：ACL4SSR 分组 + rule-providers）、<code>?format=proxies</code>（只有 nodes 片段，给 proxy-provider 用）、<code>?format=singbox</code>、<code>?format=base64</code>。</div>
 </section>
 </div>
@@ -880,8 +888,17 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
   "use strict";
   var TOKEN = "";
   var ROLE = null;
-  var state = { machines: [], current: "", nodes: [], autoNodes: [], autoOrder: [], autoDirty: false, dragKey: "", sources: [], sub: { machines: [], disabled: [], draft: [], search: "", protos: [], machinesF: [], tunnel: "", sources: [] }, presets: [], links: [], presetSearch: "", presetEdit: null, editingMachine: "", orderDirty: false, sortKey: "", sortDir: 1, machineSearch: "" };
+  var state = { machines: [], current: "", nodes: [], autoNodes: [], autoOrder: [], autoDirty: false, dragKey: "", sources: [], sub: { machines: [], disabled: [], draft: [], search: "", protos: [], machinesF: [], tunnel: "", sources: [] }, presets: [], links: [], presetSearch: "", presetEdit: null, editingMachine: "", orderDirty: false, sortKey: "", sortDir: 1, machineSearch: "", machinePick: {} };
   var $ = function (id) { return document.getElementById(id); };
+
+  /* 删除要额外核对 SUB_TOKEN（登录会话不够）：DELETE 的四个入口和批量删除都从这里拼，
+     没拿到 token 就显式报错，别等后端 403 才让用户猜。 */
+  function delAuthQuery() { return SUB_TOKEN ? "?token=" + encodeURIComponent(SUB_TOKEN) : ""; }
+  function delAuthMissing(el) {
+    if (SUB_TOKEN) return false;
+    if (el) { el.textContent = "还没拿到 SUB_TOKEN（会话里没带回来），刷新页面再试"; el.className = "status err"; }
+    return true;
+  }
 
   function api(path, opts) {
     opts = opts || {};
@@ -1763,9 +1780,19 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     if (!picked.length) return "还没勾选节点";
     /* 一条身份（机器 + 协议类）可能对应好几条节点：同一台机器上两条 vless（比如
        一条走 CDN、一条直连）都算「vless」，勾一条就等于勾了这两条。所以这里
-       必须同时报「勾了几组」和「实际覆盖几条」，只报前者会跟详情对不上。 */
+       必须同时报「勾了几组」和「实际覆盖几条」，只报前者会跟详情对不上。
+       老身份（如 machine::vless）按当前节点展开算组数，否则会把 ws/xhttp 两个
+       细分错报成 1 组。 */
+    var groups = [];
+    ((state.sub && state.sub.machines) || []).forEach(function (m) {
+      (m.nodes || []).forEach(function (n) {
+        if (!picked.some(function (k) { return identMatches(k, m.machine, n); })) return;
+        var gk = identKey(m.machine, n);
+        if (groups.indexOf(gk) < 0) groups.push(gk);
+      });
+    });
     var covered = presetMatchRows(item).length;
-    return "已勾选 " + picked.length + " 组 · 覆盖 " + covered + " 个节点";
+    return "已勾选 " + groups.length + " 组 · 覆盖 " + covered + " 个节点";
   }
   /* 编辑面板：列出主订阅的全部节点，档案里已有的提前勾上 */
   function openPresetEditor(item) {
@@ -1860,13 +1887,51 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     return String(machine || "") + "::" + cls;
   }
   function isIdentKey(key) { return String(key || "").indexOf("://") < 0; }
-  function peHas(id) { return (state.presetEdit && state.presetEdit.picked.indexOf(id) >= 0); }
-  function peToggle(id, on) {
+  /* 和后端 byIdent 同一套口径：老身份（如 machine::vless）等于基础协议名时，
+     仍然罩住这台机器上该协议的全部细分（包括现在带 ws/xhttp 后缀的）。 */
+  function identMatches(key, machine, node) {
+    var raw = String(key || "");
+    var at = raw.indexOf("::");
+    if (at <= 0) return false;
+    if (raw.slice(0, at) !== String(machine || "")) return false;
+    var kcls = raw.slice(at + 2);
+    var cls = String((node && (node.cls || node.kind)) || "");
+    var kind = String((node && node.kind) || "");
+    return kcls === cls || kcls === kind;
+  }
+  function peHasNode(machine, node) {
+    var picked = (state.presetEdit && state.presetEdit.picked) || [];
+    return picked.some(function (k) { return isIdentKey(k) && identMatches(k, machine, node); });
+  }
+  function peToggleRow(machine, node, on) {
     var st = state.presetEdit; if (!st) return;
     cancelPresetClose();
-    var at = st.picked.indexOf(id);
-    if (on && at < 0) st.picked.push(id);
-    if (!on && at >= 0) st.picked.splice(at, 1);
+    var key = identKey(machine, node);
+    if (on) {
+      if (!peHasNode(machine, node)) st.picked.push(key);
+    } else {
+      /* 取消这一组：如果它正被一个宽口径老身份（如 machine::vless）罩着，
+         先把这个老身份拆成各细分接入方式的具体身份，只去掉当前这一组，
+         其它接入方式（ws / xhttp …）原样保留。 */
+      var kept = [];
+      (st.picked || []).forEach(function (k) {
+        if (k === key) return;
+        if (isIdentKey(k) && identMatches(k, machine, node)) {
+          (state.sub.machines || []).forEach(function (m) {
+            if (m.machine !== machine) return;
+            (m.nodes || []).forEach(function (n) {
+              if (!identMatches(k, machine, n)) return;
+              var nk = identKey(machine, n);
+              if (nk === key) return;
+              if (kept.indexOf(nk) < 0) kept.push(nk);
+            });
+          });
+          return;
+        }
+        if (kept.indexOf(k) < 0) kept.push(k);
+      });
+      st.picked = kept;
+    }
     renderPresetEditor();
   }
   /* 条件签名的字符串形式，用来判断「条件改没改」 */
@@ -1928,10 +1993,6 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       (m.nodes || []).forEach(function (n) { all.push({ machine: m.machine, node: n }); });
     });
     var visible = peRows();
-    /* 身份 → 这台机器上同类节点有几条。勾一条身份会连带勾中同组全部，
-       不标出来的话，编辑时看到「勾一条、亮三条」会以为是 bug。 */
-    var groupCount = {};
-    all.forEach(function (item) { var k = identKey(item.machine, item.node); groupCount[k] = (groupCount[k] || 0) + 1; });
     var shownSet = {};
     var rowKey = function (item) { return item.machine + "|" + item.node.id; };
     visible.forEach(function (item) { shownSet[rowKey(item)] = 1; });
@@ -1947,7 +2008,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
         /* 档案里存的是身份（机器::协议类），不是节点 id。这里拿 id 去问，
            结果永远是「没勾」——胶囊上的 ✓ / ◐ 和「在档案 / 共」的数字全是 0，
            看着像什么都没勾。 */
-        if (peHas(identKey(item.machine, item.node))) hit.inSub += 1;
+        if (peHasNode(item.machine, item.node)) hit.inSub += 1;
         if (shownSet[rowKey(item)]) hit.shown += 1;
       });
       return map;
@@ -2020,7 +2081,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     /* 顺序和 ② 面板 / 订阅保持一致：机器顺序 → 机器内「手动段 + 上报段（② 里排过的优先）」。
        以前这里会把勾过的行整体提到最前面，结果列表顺序和 ②、和订阅三处各不相同，
        还夹在机器之间乱跳。想专看勾过的，用「只看已勾选」。 */
-    if (st.onlyPicked) rows = rows.filter(function (item) { return peHas(identKey(item.machine, item.node)); });
+    if (st.onlyPicked) rows = rows.filter(function (item) { return peHasNode(item.machine, item.node); });
     var onlyBtn = $("pe-only-picked");
     if (onlyBtn) {
       onlyBtn.className = st.onlyPicked ? "primary" : "";
@@ -2034,9 +2095,13 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       if (st.machines.length) bits.push("机器 " + st.machines.join("、"));
       if (st.tunnel) bits.push("隧道 " + (st.tunnel === "fixed" ? "固定" : "临时"));
       if (String(st.search || "").trim()) bits.push("搜「" + String(st.search).trim() + "」");
-      var covered = st.picked.reduce(function (acc, k) { return acc + (groupCount[k] || 0); }, 0);
+      var covered = all.filter(function (item) { return peHasNode(item.machine, item.node); }).length;
+      var pickedGroups = Object.keys(all.reduce(function (acc, item) {
+        if (peHasNode(item.machine, item.node)) acc[identKey(item.machine, item.node)] = 1;
+        return acc;
+      }, {})).length;
       shownEl.textContent = "当前显示 " + rows.length + " / " + all.length + " 个节点（" + (bits.length ? bits.join(" · ") : "没有筛选")
-        + "）；已勾选 " + st.picked.length + " 组（机器 + 协议），实际覆盖 " + covered + " 个节点";
+        + "）；已勾选 " + pickedGroups + " 组（机器 + 协议），实际覆盖 " + covered + " 个节点";
     }
     list.innerHTML = "";
     if (!rows.length) {
@@ -2047,17 +2112,16 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     }
     rows.forEach(function (hit) {
       var inMaster = hit.node.in_sub !== false;
-      var ikey = identKey(hit.machine, hit.node);
       var row = document.createElement("div"); row.className = "subnode pe-node" + (inMaster ? "" : " off");
       var box = document.createElement("input"); box.type = "checkbox";
       /* 勾的是「这台机器的这个协议」，不是这条链接：以后域名变了还认得。
          上面那几排胶囊只用来把列表缩小，勾不勾跟它们无关。 */
-      box.checked = peHas(ikey);
+      box.checked = peHasNode(hit.machine, hit.node);
       box.disabled = !inMaster;
       box.title = inMaster
         ? "勾上 = 记下「" + hit.machine + " + " + (hit.node.cls || hit.node.kind) + "」这个身份，以后隧道换域名、端口改了也照样认得它"
         : "这条在主订阅里没启用，先去「订阅中的节点」勾上";
-      box.onchange = function () { peToggle(ikey, box.checked); };
+      box.onchange = function () { peToggleRow(hit.machine, hit.node, box.checked); };
       var tag = document.createElement("span"); tag.className = "ptag";
       tag.textContent = hit.node.cls_label || hit.node.label || hit.node.kind || "";
       var meta = document.createElement("div"); meta.className = "nlmeta";
@@ -2134,7 +2198,15 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     presetStatus("正在保存…", null);
     return api("/presets/" + encodeURIComponent(name), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (data) {
-        var msg = "已保存 " + data.preset.name + "：绑定 " + st.picked.length + " 组（机器 + 协议），隧道换域名也认";
+        var seenGroups = [];
+        (state.sub.machines || []).forEach(function (m) {
+          (m.nodes || []).forEach(function (n) {
+            if (!peHasNode(m.machine, n)) return;
+            var gk = identKey(m.machine, n);
+            if (seenGroups.indexOf(gk) < 0) seenGroups.push(gk);
+          });
+        });
+        var msg = "已保存 " + data.preset.name + "：绑定 " + seenGroups.length + " 组（机器 + 协议），隧道换域名也认";
         presetStatus(msg, true);
         /* 保存成功后先留着面板，让人看到「已保存」，3 秒后再收起 */
         /* 新建成功后必须切成编辑态：否则再点一次「保存档案」还带着 create:true，
@@ -2174,7 +2246,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     var ms = (state.sub && state.sub.machines) || [];
     ms.forEach(function (m) {
       (m.nodes || []).forEach(function (n) {
-        if (keys.indexOf(identKey(m.machine, n)) >= 0) out.push({ machine: m.machine, n: n });
+        if (keys.some(function (key) { return identMatches(key, m.machine, n); })) out.push({ machine: m.machine, n: n });
         else if (!keys.length && links.indexOf(n.id) >= 0) out.push({ machine: m.machine, n: n });
       });
     });
@@ -2289,7 +2361,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       var del = trashButton("删除档案「" + item.name + "」：链接会立刻失效", "删除档案");
       del.onclick = function () {
         if (typeof confirm === "function" && !confirm("删除档案「" + item.name + "」？链接会立刻失效。")) return;
-        api("/presets/" + encodeURIComponent(item.name), { method: "DELETE" })
+        api("/presets/" + encodeURIComponent(item.name) + delAuthQuery(), { method: "DELETE" })
           .then(function () {
             presetStatus("已删除 " + item.name, true);
             if (state.presetEdit && state.presetEdit.name === item.name) closePresetEditor();
@@ -2307,7 +2379,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
         if (shortBtn.setAttribute) shortBtn.setAttribute("aria-label", "收回档案短链 /s/" + sl.code);
         shortBtn.onclick = function () {
           if (!confirm("收回短链 /s/" + sl.code + " ？这个地址马上失效；档案和长链接都不受影响，随时可以再生成一条。")) return;
-          api("/links/" + encodeURIComponent(sl.code), { method: "DELETE" })
+          api("/links/" + encodeURIComponent(sl.code) + delAuthQuery(), { method: "DELETE" })
             .then(function () { setLinkView("p:" + item.name, "long"); loadPresets(true); })
             .catch(function (err) { presetStatus(err.message, false); });
         };
@@ -2751,12 +2823,14 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       var d2 = document.createElement("div"); d2.className = "me-desc";
       d2.textContent = "装过 singbox-tools 的机器直接 sb rep；REPORT_TOKEN 在 Cloudflare 后台的环境变量里。";
       e.appendChild(t); e.appendChild(d); e.appendChild(cmd); e.appendChild(cp); e.appendChild(d2);
-      box.appendChild(e); return;
+      box.appendChild(e); syncPickUI([]); return;
     }
     var sorted = !!state.sortKey;
-    var all = machineViewList();
     var q = String(state.machineSearch || "").trim();
-    var shown = q ? all.filter(function (m) { return machineMatches(m, q); }) : all;
+    /* 这里和表头「全选」必须看同一份列表：筛了搜索就只算筛出来的，
+       不然勾了「全选」会把看不见的机器也一起删掉。 */
+    var shown = machineShownList();
+    var all = state.machines;
     var cntEl = $("machine-search-count");
     /* 搜索时把「改顺序」的三颗按钮和序号锁住：此刻列表里只看得到一部分机器，
        按 ↑ 其实是和看不见的那台交换位置，按完屏幕上一点变化都没有，纯属误会。 */
@@ -2767,10 +2841,22 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     if (q && !shown.length) {
       var none = document.createElement("div"); none.className = "empty mlist-empty";
       none.textContent = "没有匹配「" + q + "」的机器。搜索不分词：整段当一个词连着匹配，中间带空格就匹配不到，去掉空格再试。清掉搜索能看到全部 " + all.length + " 台。";
-      box.appendChild(none); return;
+      box.appendChild(none); syncPickUI([]); return;
     }
     shown.forEach(function (m) {
-      var row = document.createElement("div"); row.className = sorted ? "machine sorted" : "machine";
+      var picked = !!state.machinePick[m.machine];
+      var row = document.createElement("div"); row.className = (sorted ? "machine sorted" : "machine") + (picked ? " picked" : "");
+      /* 批量删除的勾选：只改 state 和这一行的样式，不整块重绘 ——
+         重绘会在勾到一半时把滚动位置也带回去。表头那颗「全选」的状态由 syncPickUI 同步。 */
+      var pick = document.createElement("input"); pick.type = "checkbox"; pick.className = "pick";
+      pick.checked = picked;
+      pick.title = "勾选这台机器：下面「删除所选机器」可以一次删掉多台";
+      if (pick.setAttribute) pick.setAttribute("aria-label", "勾选机器 " + m.machine);
+      pick.onchange = function () {
+        if (pick.checked) state.machinePick[m.machine] = 1; else delete state.machinePick[m.machine];
+        if (row.classList) row.classList.toggle("picked", !!pick.checked);
+        syncPickUI(shown);
+      };
       /* 序号永远是「这台机器在完整列表里的位置」——搜索只是把别的行藏起来，
          不能让它显示的号变成筛选后的第几名，否则改序号会把人绕晕。 */
       var at0 = machineIndexOf(m);
@@ -2892,8 +2978,9 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       delM.title = "删除该机器：上报内容和手动配置都会一起删掉";
       if (delM.setAttribute) delM.setAttribute("aria-label", "删除机器");
       delM.onclick = function () {
+        if (delAuthMissing($("order-status"))) return;
         if (!confirm("删除机器 " + m.machine + "？上报内容和手动配置都会一起删掉。")) return;
-        api("/machines/" + encodeURIComponent(m.machine), { method: "DELETE" }).then(function (data) {
+        api("/machines/" + encodeURIComponent(m.machine) + delAuthQuery(), { method: "DELETE" }).then(function (data) {
           var tip = $("order-status");
           var gone = (data && data.presets) || [];
           var dead = (data && data.links) || [];
@@ -2917,9 +3004,13 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
         scrollToNodeConfig();
       };
       row.appendChild(idx); row.appendChild(name); row.appendChild(count); row.appendChild(topM); row.appendChild(up); row.appendChild(down); row.appendChild(edit); row.appendChild(delM);
+      /* 勾选框放在 DOM 末尾、靠 CSS 的 order:-1 排到最左：位置在视觉上是最左一列，
+         但「第 0 个孩子是序号框」这条既有约定不用改，节点/机器的下标全部照旧。 */
+      row.appendChild(pick);
       box.appendChild(row);
     });
     paintSortHead();
+    syncPickUI(shown);
     limitRows(box, 12);
   }
   /* 从机器列表跳到下面的节点配置。滚到「① 手动节点」那一段的开头，
@@ -2998,7 +3089,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
           if (btn.setAttribute) btn.setAttribute("aria-label", "收回 " + fmt + " 格式的短链 /s/" + sl.code);
           btn.onclick = function () {
             if (!confirm("收回短链 /s/" + sl.code + " ？这个地址马上失效；订阅本身还在，长链接照旧可用，随时可以再生成一条。")) return;
-            api("/links/" + encodeURIComponent(sl.code), { method: "DELETE" })
+            api("/links/" + encodeURIComponent(sl.code) + delAuthQuery(), { method: "DELETE" })
               .then(function () { setLinkView("all:" + fmt, "long"); return loadPresets(true); })
               .catch(function (e) { setStatus("删除短链失败：" + e.message, false); });
           };
@@ -3085,7 +3176,9 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
   };
   function loadMachines(quiet) {
     return api("/machines").then(function (data) {
-      state.machines = data.machines || []; clearOrderDirty(); renderMachines(); renderMachineList(); return loadNodes(quiet);
+      /* 列表换了就顺带把勾选收缩到还存在的机器上：
+         批量删到一半、或别的窗口删了机器，勾选里会留一堆幽灵名字。 */
+      state.machines = data.machines || []; pruneMachinePick(); clearOrderDirty(); renderMachines(); renderMachineList(); return loadNodes(quiet);
     }).catch(function (e) { setStatus("加载失败：" + e.message, false); });
   }
   $("machine").onchange = function () {
@@ -3115,12 +3208,74 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     });
     return list;
   }
+  /* 列表里此刻真正显示的那批机器（排序视图 + 搜索筛选之后）。
+     「全选」和「列表重绘」都走这一份，免得两处各算一遍、勾的和删的不是同一批。 */
+  function machineShownList() {
+    var q = String(state.machineSearch || "").trim();
+    var all = machineViewList();
+    return q ? all.filter(function (m) { return machineMatches(m, q); }) : all;
+  }
+  /* 勾了还活着的机器有几台：只数 state.machines 里现存的，
+     已删掉的名字留在 map 里也不会算进来。 */
+  function pickCount() {
+    var n = 0;
+    state.machines.forEach(function (m) { if (state.machinePick[m.machine]) n += 1; });
+    return n;
+  }
+  function pruneMachinePick() {
+    var alive = {};
+    state.machines.forEach(function (m) { alive[m.machine] = 1; });
+    Object.keys(state.machinePick || {}).forEach(function (k) { if (!alive[k]) delete state.machinePick[k]; });
+  }
+  /* 表头那颗「全选」的句柄：建一次就留着引用。
+     每次 syncPickUI 都 getElementById 一遍既慢，也容易和重建出来的节点对不上
+     （表头是懒建的，只有第一次渲染时才有这颗方框）。 */
+  var pickAllEl = null;
+  /* 表头「全选」的三态 + 「删除所选机器」的可用状态，都在这里收口。 */
+  function syncPickUI(shown) {
+    var list = shown || machineShownList();
+    var sel = 0;
+    for (var i = 0; i < list.length; i += 1) if (state.machinePick[list[i].machine]) sel += 1;
+    var allCk = pickAllEl;
+    if (allCk) {
+      allCk.checked = !!list.length && sel === list.length;
+      allCk.indeterminate = sel > 0 && sel < list.length;
+      allCk.disabled = !list.length;
+      allCk.title = "全选当前列表里的 " + list.length + " 台机器" + (String(state.machineSearch || "").trim() ? "（只算搜索筛出来的）" : "") + "；再点一次取消全部";
+    }
+    var btn = $("bulk-del-machine");
+    if (btn) {
+      var n = pickCount();
+      btn.disabled = !n || !!btn._busy;
+      btn.textContent = n ? "删除所选机器（" + n + "）" : "删除所选机器";
+      btn.title = n
+        ? "删掉勾选的 " + n + " 台机器：上报内容和手动配置都会一起删掉，点下去还会再确认一次"
+        : "先在上面勾选机器（每行最左的方框，表头那颗是全选当前列表），再点这里一次删掉";
+    }
+  }
+  /* 表头全选：只作用于「当前看得到的那批」，搜索时不会顺手把筛掉的也勾上。 */
+  function togglePickAll(on) {
+    var list = machineShownList();
+    list.forEach(function (m) {
+      if (on) state.machinePick[m.machine] = 1; else delete state.machinePick[m.machine];
+    });
+    renderMachineList();
+  }
   var SORT_FIELDS = [["name", "机器名"], ["region", "地区"], ["nodes", "节点数"], ["updated", "更新时间"]];
   function paintSortHead() {
     var box = $("mlist-head");
     if (!box) return;
     if (!box.children.length) {
       box.title = "表头只换看法：排序不动机器顺序，也不会变成「未保存」";
+      /* 最左一列是勾选：这一列专门用来挑机器删，表头这颗就是「全选当前列表」 */
+      var selWrap = document.createElement("span"); selWrap.className = "c-sel";
+      var allCk = document.createElement("input"); allCk.type = "checkbox"; allCk.className = "pick-all"; allCk.id = "pick-all";
+      allCk.title = "全选当前列表里的机器";
+      if (allCk.setAttribute) allCk.setAttribute("aria-label", "全选当前列表的机器");
+      allCk.onchange = function () { togglePickAll(!!allCk.checked); };
+      selWrap.appendChild(allCk);
+      pickAllEl = allCk;
+      box.appendChild(selWrap);
       var ix = document.createElement("span"); ix.className = "h c-idx"; ix.textContent = "#"; ix.title = "这一列是机器顺序，改数字就能挪位置";
       box.appendChild(ix);
       /* 机器名和地区是同一列里的两个维度，挨着放；节点数/最近上报属于右边那块 */
@@ -3214,6 +3369,72 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       })
       .catch(function (e) { el.textContent = "清掉失败：" + e.message; el.className = "status err"; });
   };
+  /* 批量删除：勾选（每行最左的方框 / 表头全选）之后一次删掉多台。
+     走 /machines/bulk-delete，一批 40 台发一次请求 —— 以前是一台一个 DELETE，
+     机器一多就是几十次请求、每台还要各扫一遍档案和短链，越删越慢还白烧 D1 配额。
+     失败的那批不拦后面的，名字留在勾选里方便重试。 */
+  var bulkDelMachine = $("bulk-del-machine");
+  if (bulkDelMachine) bulkDelMachine.onclick = function () {
+    var el = $("order-status");
+    var btn = this;
+    if (btn._busy) return;
+    var names = state.machines.filter(function (m) { return state.machinePick[m.machine]; })
+      .map(function (m) { return m.machine; });
+    if (!names.length) { el.textContent = "先在机器列表最左边勾选要删的机器"; el.className = "status err"; return; }
+    var brief = names.slice(0, 12).join("、") + (names.length > 12 ? " 等 " + names.length + " 台" : "");
+    if (delAuthMissing(el)) return;
+    if (!window.confirm("删除勾选的 " + names.length + " 台机器？" + String.fromCharCode(10, 10) + brief
+      + String.fromCharCode(10, 10) + "上报内容和手动配置都会一起删掉，删完不可恢复。")) return;
+    btn._busy = 1; syncPickUI();
+    /* 一批 40 台：60 台也就两次请求，进度按「已发多少台」写成 N / 总数 */
+    var CHUNK = 40;
+    var queue = names.slice(), sent = 0, okCount = 0;
+    var orphanPresets = [], deadLinks = 0, failed = [];
+    var unlock = function () { btn._busy = 0; syncPickUI(); };
+    var forget = function (list) {
+      list.forEach(function (name) {
+        delete state.machinePick[name];
+        /* 删掉的正好是正在编辑 / 正在看的那台：先断开引用，
+           否则接下来 loadNodes 会拿一个已经不存在的机器名去请求。 */
+        if (state.editingMachine === name) state.editingMachine = "";
+        if (state.current === name) { state.current = ""; state.dirty = false; state.nodes = []; state.autoNodes = []; }
+      });
+    };
+    var step = function () {
+      if (!queue.length) return Promise.resolve();
+      var batch = queue.splice(0, CHUNK);
+      sent += batch.length;
+      el.textContent = "正在删除 " + Math.min(sent, names.length) + " / " + names.length + " 台…";
+      el.className = "status";
+      return api("/machines/bulk-delete" + delAuthQuery(), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ machines: batch, token: SUB_TOKEN }),
+      }).then(function (data) {
+        var gone = (data && data.presets) || [];
+        if (gone.length) orphanPresets = orphanPresets.concat(gone);
+        deadLinks += ((data && data.links) || []).length;
+        okCount += batch.length;
+        forget(batch);
+        return step();
+      }, function (e) {
+        failed.push(batch.join("、") + "：" + e.message);
+        return step();
+      });
+    };
+    step()
+      .then(function () { return loadMachines(); })
+      .then(function () { return loadSubNodes(true); })
+      .then(function () {
+        el.textContent = "已删除 " + okCount + " 台机器"
+          + (orphanPresets.length ? "；同时删掉了只含它们的档案：" + orphanPresets.join("、") : "")
+          + (deadLinks ? "；顺带清了 " + deadLinks + " 条废掉的短链" : "")
+          + (failed.length ? "；失败 " + failed.length + " 批：" + failed.join("；") : "");
+        el.className = failed.length ? "status err" : "status ok";
+        renderMachineList(); renderMachines(); unlock();
+      }, function (e) {
+        el.textContent = "批量删除出错：" + (e && e.message ? e.message : e); el.className = "status err";
+        unlock();
+      });
+  };
   $("save-machine-order").onclick = function () {
     var machines = state.machines.map(function (m) { return m.machine; });
     var el = $("order-status"); el.textContent = "保存中..."; el.className = "status";
@@ -3267,8 +3488,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     cancelPresetClose();
     peRows().forEach(function (hit) {
       if (hit.node.in_sub === false) return;
-      var key = identKey(hit.machine, hit.node);
-      if (!peHas(key)) state.presetEdit.picked.push(key);
+      if (!peHasNode(hit.machine, hit.node)) state.presetEdit.picked.push(identKey(hit.machine, hit.node));
     });
     renderPresetEditor();
   };
@@ -3849,6 +4069,8 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     session = await sessionOf(request, env);
     if (!session) return unauthorized();
+    /* 所有 DELETE 都再过一道 SUB_TOKEN：会话能读能改，但删东西不认会话 */
+    if (request.method === "DELETE" && !deleteTokenOk(env, request)) return deleteTokenRequired();
 
   }
 
@@ -3872,6 +4094,7 @@ async function handleRequest(request, env) {
         "POST /api/v1/machines/:machine/reset",
         "POST /api/v1/machines/:machine/rename",
         "DELETE /api/v1/machines/:machine/sources/:source",
+        "POST /api/v1/machines/bulk-delete",
         "GET/PUT /api/v1/machines/order",
         "GET/PUT /api/v1/clash/rules",
         "POST /api/v1/clash/rules/reset",
@@ -4251,6 +4474,21 @@ async function handleRequest(request, env) {
     return putMachineOrder(request, env);
   }
 
+  /* 批量删除要挡在「/machines/:machine」之前：那条会把 bulk-delete 当成机器名 */
+  m = path.match(/^\/api\/v1\/machines\/bulk-delete$/);
+  if (m) {
+    if (!authToken(env)) return missingConfig("SUB_TOKEN");
+    if (!dbEnv(env)) return missingConfig("DB");
+    /* 这台机器正好就叫 bulk-delete 时，DELETE 依旧按单台删，别被批量接口吃掉 */
+    if (request.method === "DELETE") return deleteMachine(env, "bulk-delete");
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    let body = null;
+    try { body = await request.json(); } catch (err) { return json({ ok: false, error: "invalid JSON body" }, 400); }
+    /* 批量删除是 POST（不是 DELETE），入口那层拦不到，这里单独核对同一把令牌 */
+    if (!deleteTokenOk(env, request, body)) return deleteTokenRequired();
+    return deleteMachinesBulk(env, (body && body.machines) || []);
+  }
+
   m = path.match(/^\/api\/v1\/machines(?:\/([^/]+))?$/);
   if (m) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
@@ -4370,6 +4608,32 @@ function bearerOf(request) {
   const header = request.headers.get("authorization") || "";
   const m = header.match(/^Bearer\s+(.+)$/i);
   return m ? m[1].trim() : "";
+}
+
+/* 删除是不可逆的：删库、删档案、删短链、删上报来源都是 DELETE。
+   光有登录会话（Bearer sk1.*，可能是别人抓到的、或页面被顺手点）不够，
+   还要再核对一把长期口令 SUB_TOKEN —— 脚本照旧可以直接 Bearer <SUB_TOKEN>，
+   界面上则统一从 ?token= 参数带（DELETE 不带 body，POST 批量删除也可以放 JSON 里的 token）。
+   会话 token 永远不当删除口令用。 */
+function deleteTokenOf(request, body) {
+  let provided = "";
+  try { provided = new URL(request.url).searchParams.get("token") || ""; } catch (err) { provided = ""; }
+  if (!provided && body && typeof body.token === "string") provided = body.token;
+  if (!provided) provided = bearerOf(request);
+  return String(provided || "");
+}
+function deleteTokenOk(env, request, body) {
+  const want = authToken(env);
+  const got = deleteTokenOf(request, body);
+  if (!want || !got) return false;
+  if (/^sk1\./i.test(got)) return false;
+  return checkToken(got, want);
+}
+function deleteTokenRequired() {
+  return json({
+    ok: false,
+    error: "删除要先核对 SUB_TOKEN：请求带上 ?token=<SUB_TOKEN>（或 Bearer <SUB_TOKEN>，POST 也可以放 JSON 的 token 字段）；登录会话本身不够",
+  }, 403);
 }
 // 管理员口令只从 Cloudflare 后台（环境变量）读，
 // 界面上不放“改密码”，免得拿到会话的人顺手把主人关在门外。
@@ -4823,6 +5087,10 @@ function nodeClassLabel(cls) {
     const tail = m[2] === "argo" && m[3] ? "Argo" + (m[3] === "fixed" ? "固定" : "临时") : m[2][0].toUpperCase() + m[2].slice(1);
     return protocolLabel(m[1]) + "·" + tail;
   }
+  /* 通用接入方式后缀：vless-ws / vless-xhttp / trojan-ws … 不维护白名单，
+     链接里出现新的 type 就自动多一个细分类型和标签。 */
+  const t = /^([a-z0-9]+)-([a-z0-9]{1,16})$/.exec(key);
+  if (t && PROTOCOL_LABELS[t[1]]) return protocolLabel(t[1]) + "·" + t[2].toUpperCase();
   return protocolLabel(key);
 }
 
@@ -4849,6 +5117,14 @@ function tunnelKind(node) {
   return argoKind(parsed);
 }
 
+/* 接入方式：vless/trojan 的 type=、vmess 的 net= 都会进 parsed.network。
+ * 只看链接本身，不维护枚举——以后冒出新的 type 自动成为一个新的细分后缀。 */
+function transportOf(parsed) {
+  let raw = String((parsed && parsed.network) || "").trim().toLowerCase();
+  if (raw === "websocket") raw = "ws";
+  return /^[a-z0-9]{1,16}$/.test(raw) ? raw : "";
+}
+
 function nodeClassOf(node) {
   const kind = nodeKind(node);
   if (kind !== "vless" && kind !== "vmess" && kind !== "trojan") return kind;
@@ -4861,12 +5137,16 @@ function nodeClassOf(node) {
   const name = String((node && node.name) || parsed.name || "").toLowerCase();
   const network = String(parsed.network || "").toLowerCase();
   const ws = network === "ws" || network === "websocket" || path !== "" || host !== "";
-  if (!ws) return kind;
-  if (path.indexOf("-cdn") !== -1) return kind + "-cdn";
-  if (path.indexOf("argo") !== -1 || name.indexOf("argo") !== -1) return kind + "-argo";
-  if (path.indexOf("cdn") !== -1 || name.indexOf("cdn") !== -1) return kind + "-cdn";
-  if (/\.trycloudflare\.com$/.test(server) || /cfargotunnel/.test(server)) return kind + "-argo";
-  return kind;
+  if (ws) {
+    if (path.indexOf("-cdn") !== -1) return kind + "-cdn";
+    if (path.indexOf("argo") !== -1 || name.indexOf("argo") !== -1) return kind + "-argo";
+    if (path.indexOf("cdn") !== -1 || name.indexOf("cdn") !== -1) return kind + "-cdn";
+    if (/\.trycloudflare\.com$/.test(server) || /cfargotunnel/.test(server)) return kind + "-argo";
+  }
+  /* 普通节点按接入方式再分一层：vless-ws / vless-xhttp / trojan-ws / vmess-grpc …
+     排序仍然看 rank(argo/cdn/reality/plain) + kind + order/name，与以前完全一致。 */
+  const transport = transportOf(parsed);
+  return transport ? kind + "-" + transport : kind;
 }
 
 function protocolStats(nodes) {
@@ -6190,6 +6470,96 @@ async function deleteMachine(env, machine) {
   /* 订阅正文是拼好的缓存，机器没了必须重拼，否则还发得出这台机器的节点 */
   SUB_CACHE.clear();
   return json({ ok: true, deleted: machine, presets: orphanPresets, links: purgedLinks });
+}
+
+/* 一次删多台。逐台调 deleteMachine 时，最贵的不是 DELETE 本身，而是它里面那几步
+   「全局动作」：presets 整表扫一遍、links 整表扫一遍、取一次再写回 machine_order、
+   读一次再写回全局排除清单。删 N 台就重复 N 遍，O(N × (档案数 + 短链数))，机器越多越慢，
+   还会把 D1 的读写配额和请求次数一起放大。这里把全局那几步提到循环外只做一次，
+   逐台只剩几条按主键的 DELETE —— 60 台从 60 次请求 + 60 遍全表扫描，变成 1 次请求。 */
+const BULK_DELETE_MAX = 200;
+async function deleteMachinesBulk(env, rawList) {
+  const db = dbEnv(env);
+  if (!db) return missingConfig("DB");
+  const names = [];
+  const seen = new Set();
+  for (const raw of rawList || []) {
+    const name = String(raw == null ? "" : raw);
+    if (!name || seen.has(name) || !MACHINE_RE.test(name)) continue;
+    seen.add(name); names.push(name);
+  }
+  if (names.length > BULK_DELETE_MAX) return json({ ok: false, error: "一次最多删 " + BULK_DELETE_MAX + " 台" }, 400);
+  if (!names.length) return json({ ok: true, deleted: [], presets: [], links: [] });
+
+  /* 节点身份要拿去清全局排除清单，所以趁记录还在先读一份。
+     顺便只保留真实存在的机器：不存在的名字照报「已删除」会骗人，直接算跳过。 */
+  const records = new Map();
+  for (const name of names) records.set(name, await loadRecord(env, name));
+  const existing = names.filter((name) => records.get(name));
+  /* 跳过的按「请求里给了几条、真正删掉几条」算：重复、非法名字、不存在的都算进去 */
+  const skipped = Math.max(0, (rawList || []).length - existing.length);
+  if (!existing.length) return json({ ok: true, deleted: [], presets: [], links: [], skipped: skipped });
+  const dead = new Set(existing);
+
+  /* 逐台只留按主键的删除 */
+  for (const name of existing) {
+    await deleteRecord(env, name);
+    await deleteReports(env, name);
+    /* 协议筛选 / 老版本按机器存的排除键：机器没了就是孤儿，同名再建会莫名只显示一部分协议 */
+    await deleteSetting(env, protocolKey(name));
+    await deleteSetting(env, disabledKey(name));
+    /* 改名记录：不清的话脚本还按旧名上报，会把机器「诈尸」建回来 */
+    try { await db.prepare("DELETE FROM machine_former WHERE target = ?1 OR alias = ?1").bind(name).run(); } catch (err) { /* 老库还没这张表 */ }
+  }
+
+  /* 机器顺序：整批摘一次，不用每台各取各写 */
+  const order = await getMachineOrder(env);
+  const keptOrder = order.filter((m) => !dead.has(m));
+  if (keptOrder.length !== order.length) await putSetting(env, "machine_order", JSON.stringify(keptOrder));
+
+  /* 全局排除清单按「节点身份」存：删掉的机器里的身份一并清掉，
+     否则同样的节点以后从别处冒出来会被静默排除——这正是最难查的那种问题。 */
+  const global = await loadDisabledGlobal(env);
+  let disabledChanged = false;
+  for (const name of existing) {
+    const record = records.get(name);
+    if (!record) continue;
+    const ids = new Set();
+    for (const node of (record.nodes || []).concat(record.manual_nodes || [])) ids.add(linkIdentity(node && node.link));
+    ids.delete("");
+    for (const id of ids) if (global.delete(id)) disabledChanged = true;
+  }
+  if (disabledChanged) await saveDisabledGlobal(env, [...global]);
+
+  /* 档案与短链：整表各读一次，算出「只含这批机器」的空档案，再统一删 */
+  const orphanPresets = [];
+  const purgedLinks = [];
+  const rows = await db.prepare("SELECT name, machines, members, mode FROM presets").all();
+  const allPresets = (rows && rows.results) || [];
+  for (const row of allPresets) {
+    const list = String(row.machines || "").split("\u0001").filter(Boolean);
+    if (!list.some((x) => dead.has(x))) continue;
+    const left = list.filter((x) => !dead.has(x));
+    /* 非 members 模式把 machines 摘空，servePreset 会当成「全部机器」——比空订阅还危险，摘空即删 */
+    if (!left.length && String(row.mode || "") !== "members") { orphanPresets.push(row.name); continue; }
+    await db.prepare("UPDATE presets SET machines = ?1, updated_at = ?2 WHERE name = ?3")
+      .bind(left.join("\u0001"), new Date().toISOString(), row.name).run();
+  }
+  const alive = new Set(allPresets.map((r) => r.name));
+  for (const name of orphanPresets) alive.delete(name);
+  const linkRows = await db
+    .prepare("SELECT code, preset, format, note, created_at, hits, last_at FROM links ORDER BY created_at ASC")
+    .all();
+  for (const item of (linkRows && linkRows.results) || []) {
+    if (!item.preset || alive.has(item.preset)) continue;
+    await db.prepare("DELETE FROM links WHERE code = ?1").bind(item.code).run();
+    purgedLinks.push(item.code);
+  }
+  for (const name of orphanPresets) await deletePreset(env, name);
+
+  /* 订阅正文是拼好的缓存：整批删完重拼一次就够 */
+  SUB_CACHE.clear();
+  return json({ ok: true, deleted: existing, presets: orphanPresets, links: purgedLinks, skipped: skipped });
 }
 
 function internalError(err) {

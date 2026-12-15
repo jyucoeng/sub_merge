@@ -2358,6 +2358,59 @@ test("subscriptions can be filtered by protocol class and tunnel type, live", as
   assert.ok(yaml.includes("阿姆-reality") && !yaml.includes("东京-hy2"), "clash 也只含筛出来的节点");
 });
 
+test("protocol classes carry the transport, so vless ws and xhttp split apart", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const mk = (scheme, type, name, host) => `${scheme}://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&type=${type}&host=${host}&path=%2F${type}&sni=${host}#${name}`;
+  const links = [
+    mk("vless", "xhttp", "v-xhttp-1", "a.example.com"),
+    mk("vless", "ws", "v-ws-1", "b.example.com"),
+    mk("trojan", "xhttp", "t-xhttp-1", "c.example.com"),
+    mk("trojan", "ws", "t-ws-1", "d.example.com"),
+    mk("vless", "ws", "v-ws-2", "e.example.com"),
+  ];
+  const put = await call(env, "PUT", "/api/v1/nodes/mach-t", JSON.stringify({ nodes: links.map((link) => ({ link })) }), auth);
+  assert.equal(put.status, 200);
+
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const mach = view.machines.find((x) => x.machine === "mach-t");
+  assert.deepEqual(mach.nodes.map((n) => n.cls), ["vless-xhttp", "vless-ws", "trojan-xhttp", "trojan-ws", "vless-ws"]);
+  assert.deepEqual(mach.nodes.map((n) => n.cls_label), ["VLESS·XHTTP", "VLESS·WS", "Trojan·XHTTP", "Trojan·WS", "VLESS·WS"]);
+  assert.deepEqual(mach.nodes.map((n) => n.kind), ["vless", "vless", "trojan", "trojan", "vless"], "基础协议名保持干净");
+
+  const names = async (path) => {
+    const res = await call(env, "GET", path, null, {});
+    assert.equal(res.status, 200);
+    return unb64(await res.text()).split("\n").filter(Boolean).map((line) => decodeURIComponent(line.split("#")[1] || ""));
+  };
+  assert.deepEqual((await names(`/sub/all/${TOKEN}?proto=vless`)).sort(), ["v-xhttp-1", "v-ws-1", "v-ws-2"].sort(), "vless 基础名照旧命中全部细分");
+  assert.deepEqual(await names(`/sub/all/${TOKEN}?proto=vless-ws`), ["v-ws-1", "v-ws-2"], "proto 也能按接入方式细分筛");
+
+  await call(env, "PUT", "/api/v1/presets/cf-all", JSON.stringify({ mode: "members", members: ["mach-t::vless-xhttp", "mach-t::vless-ws", "mach-t::trojan-xhttp", "mach-t::trojan-ws"] }), auth);
+  await call(env, "PUT", "/api/v1/presets/cf-sb", JSON.stringify({ mode: "members", members: ["mach-t::vless-ws", "mach-t::trojan-ws"] }), auth);
+  await call(env, "PUT", "/api/v1/presets/cf-old", JSON.stringify({ mode: "members", members: ["mach-t::vless", "mach-t::trojan"] }), auth);
+  assert.deepEqual(await names(`/sub/p/cf-all/${TOKEN}`), ["v-xhttp-1", "v-ws-1", "t-xhttp-1", "t-ws-1", "v-ws-2"]);
+  assert.deepEqual(await names(`/sub/p/cf-sb/${TOKEN}`), ["v-ws-1", "t-ws-1", "v-ws-2"], "只留 ws：xhttp 被排除，顺序和主订阅一致");
+  assert.deepEqual(await names(`/sub/p/cf-old/${TOKEN}`), ["v-xhttp-1", "v-ws-1", "t-xhttp-1", "t-ws-1", "v-ws-2"], "老身份（机器::协议）仍覆盖全部接入方式");
+});
+
+test("a new transport type shows up automatically without a hardcoded list", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const link = (type, name) => `vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&type=${type}&host=${type}.example.com&path=%2F${type}&sni=${type}.example.com#${name}`;
+  await call(env, "PUT", "/api/v1/nodes/mach-new", JSON.stringify({ nodes: [{ link: link("ws", "ws-节点") }, { link: link("httpupgrade", "hu-节点") }] }), auth);
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const mach = view.machines.find((x) => x.machine === "mach-new");
+  assert.deepEqual(mach.nodes.map((n) => n.cls), ["vless-ws", "vless-httpupgrade"]);
+  assert.deepEqual(mach.nodes.map((n) => n.cls_label), ["VLESS·WS", "VLESS·HTTPUPGRADE"]);
+
+  await call(env, "PUT", "/api/v1/presets/hu-only", JSON.stringify({ mode: "members", members: ["mach-new::vless-httpupgrade"] }), auth);
+  const res = await call(env, "GET", `/sub/p/hu-only/${TOKEN}`, null, {});
+  assert.equal(res.status, 200);
+  const out = unb64(await res.text()).split("\n").filter(Boolean).map((line) => decodeURIComponent(line.split("#")[1] || ""));
+  assert.deepEqual(out, ["hu-节点"]);
+});
+
 test("a preset can drop single nodes without touching the master subscription", async () => {
   const env = makeEnv();
   const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };

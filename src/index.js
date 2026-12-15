@@ -26,7 +26,7 @@
  *     目前只存 machine_order -> JSON 数组
  */
 
-const VERSION = "2.4.93";
+const VERSION = "2.4.94";
 const MAX_BODY = 512 * 1024;
 /* 单条节点 link 的长度上限：和 putNodeConfig 里 parseLink 的 8192 保持一致。
    旧版档案成员用 2000，vless-reality 带 pqv（后量子参数）时一条 link 就 2.9KB，
@@ -872,7 +872,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
 <div class="subrow"><span class="tip">Clash / Mihomo 完整配置</span><code id="url-clash"></code><button data-copy="url-clash" type="button">复制</button><button data-shortfmt="clash" id="short-url-clash" class="shortlink" type="button">短链</button><button data-linkview="clash" id="unshort-url-clash" class="linkview" type="button" style="display:none">换长链</button></div>
 <div class="subrow"><span class="tip">Clash 节点片段</span><code id="url-proxies"></code><button data-copy="url-proxies" type="button">复制</button><button data-shortfmt="proxies" id="short-url-proxies" class="shortlink" type="button">短链</button><button data-linkview="proxies" id="unshort-url-proxies" class="linkview" type="button" style="display:none">换长链</button></div>
 <div class="subrow"><span class="tip">sing-box</span><code id="url-singbox"></code><button data-copy="url-singbox" type="button">复制</button><button data-shortfmt="singbox" id="short-url-singbox" class="shortlink" type="button">短链</button><button data-linkview="singbox" id="unshort-url-singbox" class="linkview" type="button" style="display:none">换长链</button></div>
-<div class="hint" style="margin-top:12px">要按机器挑节点，或者要一条固定不变的地址，就用下面的「订阅档案」（存成一条固定短链接）；只想临时筛一次，可以直接往上面的链接后面加参数：<code>?proto=hy2,vless-reality</code>（<code>vless</code> 会命中它的全部细分）、<code>&amp;tunnel=fixed|temp</code>（只留 argo 隧道节点，固定域名还是临时 <code>*.trycloudflare.com</code>）。注意「通用 base64」那条本身没有 <code>?</code>，用它的时候写成 <code>?proto=…</code>；另外三条已经带了 <code>?format=</code>，要接 <code>&amp;</code>。两个参数可以一起用，档案短链不支持临时加参数。</div>
+<div class="hint" style="margin-top:12px">要按机器挑节点，或者要一条固定不变的地址，就用下面的「订阅档案」（存成一条固定短链接）；只想临时筛一次，可以直接往上面的链接后面加参数：<code>?proto=hy2,vless-ws</code>（<code>vless</code> 会命中它的全部细分；接入方式也自动成为细分：<code>vless-ws</code> / <code>vless-xhttp</code> / <code>trojan-ws</code> …）、<code>&amp;tunnel=fixed|temp</code>（只留 argo 隧道节点，固定域名还是临时 <code>*.trycloudflare.com</code>）。注意「通用 base64」那条本身没有 <code>?</code>，用它的时候写成 <code>?proto=…</code>；另外三条已经带了 <code>?format=</code>，要接 <code>&amp;</code>。两个参数可以一起用，档案短链不支持临时加参数。</div>
 <div class="hint">也可以显式使用 <code>?format=clash</code>（完整配置：ACL4SSR 分组 + rule-providers）、<code>?format=proxies</code>（只有 nodes 片段，给 proxy-provider 用）、<code>?format=singbox</code>、<code>?format=base64</code>。</div>
 </section>
 </div>
@@ -1773,9 +1773,19 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     if (!picked.length) return "还没勾选节点";
     /* 一条身份（机器 + 协议类）可能对应好几条节点：同一台机器上两条 vless（比如
        一条走 CDN、一条直连）都算「vless」，勾一条就等于勾了这两条。所以这里
-       必须同时报「勾了几组」和「实际覆盖几条」，只报前者会跟详情对不上。 */
+       必须同时报「勾了几组」和「实际覆盖几条」，只报前者会跟详情对不上。
+       老身份（如 machine::vless）按当前节点展开算组数，否则会把 ws/xhttp 两个
+       细分错报成 1 组。 */
+    var groups = [];
+    ((state.sub && state.sub.machines) || []).forEach(function (m) {
+      (m.nodes || []).forEach(function (n) {
+        if (!picked.some(function (k) { return identMatches(k, m.machine, n); })) return;
+        var gk = identKey(m.machine, n);
+        if (groups.indexOf(gk) < 0) groups.push(gk);
+      });
+    });
     var covered = presetMatchRows(item).length;
-    return "已勾选 " + picked.length + " 组 · 覆盖 " + covered + " 个节点";
+    return "已勾选 " + groups.length + " 组 · 覆盖 " + covered + " 个节点";
   }
   /* 编辑面板：列出主订阅的全部节点，档案里已有的提前勾上 */
   function openPresetEditor(item) {
@@ -1870,13 +1880,51 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     return String(machine || "") + "::" + cls;
   }
   function isIdentKey(key) { return String(key || "").indexOf("://") < 0; }
-  function peHas(id) { return (state.presetEdit && state.presetEdit.picked.indexOf(id) >= 0); }
-  function peToggle(id, on) {
+  /* 和后端 byIdent 同一套口径：老身份（如 machine::vless）等于基础协议名时，
+     仍然罩住这台机器上该协议的全部细分（包括现在带 ws/xhttp 后缀的）。 */
+  function identMatches(key, machine, node) {
+    var raw = String(key || "");
+    var at = raw.indexOf("::");
+    if (at <= 0) return false;
+    if (raw.slice(0, at) !== String(machine || "")) return false;
+    var kcls = raw.slice(at + 2);
+    var cls = String((node && (node.cls || node.kind)) || "");
+    var kind = String((node && node.kind) || "");
+    return kcls === cls || kcls === kind;
+  }
+  function peHasNode(machine, node) {
+    var picked = (state.presetEdit && state.presetEdit.picked) || [];
+    return picked.some(function (k) { return isIdentKey(k) && identMatches(k, machine, node); });
+  }
+  function peToggleRow(machine, node, on) {
     var st = state.presetEdit; if (!st) return;
     cancelPresetClose();
-    var at = st.picked.indexOf(id);
-    if (on && at < 0) st.picked.push(id);
-    if (!on && at >= 0) st.picked.splice(at, 1);
+    var key = identKey(machine, node);
+    if (on) {
+      if (!peHasNode(machine, node)) st.picked.push(key);
+    } else {
+      /* 取消这一组：如果它正被一个宽口径老身份（如 machine::vless）罩着，
+         先把这个老身份拆成各细分接入方式的具体身份，只去掉当前这一组，
+         其它接入方式（ws / xhttp …）原样保留。 */
+      var kept = [];
+      (st.picked || []).forEach(function (k) {
+        if (k === key) return;
+        if (isIdentKey(k) && identMatches(k, machine, node)) {
+          (state.sub.machines || []).forEach(function (m) {
+            if (m.machine !== machine) return;
+            (m.nodes || []).forEach(function (n) {
+              if (!identMatches(k, machine, n)) return;
+              var nk = identKey(machine, n);
+              if (nk === key) return;
+              if (kept.indexOf(nk) < 0) kept.push(nk);
+            });
+          });
+          return;
+        }
+        if (kept.indexOf(k) < 0) kept.push(k);
+      });
+      st.picked = kept;
+    }
     renderPresetEditor();
   }
   /* 条件签名的字符串形式，用来判断「条件改没改」 */
@@ -1938,10 +1986,6 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       (m.nodes || []).forEach(function (n) { all.push({ machine: m.machine, node: n }); });
     });
     var visible = peRows();
-    /* 身份 → 这台机器上同类节点有几条。勾一条身份会连带勾中同组全部，
-       不标出来的话，编辑时看到「勾一条、亮三条」会以为是 bug。 */
-    var groupCount = {};
-    all.forEach(function (item) { var k = identKey(item.machine, item.node); groupCount[k] = (groupCount[k] || 0) + 1; });
     var shownSet = {};
     var rowKey = function (item) { return item.machine + "|" + item.node.id; };
     visible.forEach(function (item) { shownSet[rowKey(item)] = 1; });
@@ -1957,7 +2001,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
         /* 档案里存的是身份（机器::协议类），不是节点 id。这里拿 id 去问，
            结果永远是「没勾」——胶囊上的 ✓ / ◐ 和「在档案 / 共」的数字全是 0，
            看着像什么都没勾。 */
-        if (peHas(identKey(item.machine, item.node))) hit.inSub += 1;
+        if (peHasNode(item.machine, item.node)) hit.inSub += 1;
         if (shownSet[rowKey(item)]) hit.shown += 1;
       });
       return map;
@@ -2030,7 +2074,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     /* 顺序和 ② 面板 / 订阅保持一致：机器顺序 → 机器内「手动段 + 上报段（② 里排过的优先）」。
        以前这里会把勾过的行整体提到最前面，结果列表顺序和 ②、和订阅三处各不相同，
        还夹在机器之间乱跳。想专看勾过的，用「只看已勾选」。 */
-    if (st.onlyPicked) rows = rows.filter(function (item) { return peHas(identKey(item.machine, item.node)); });
+    if (st.onlyPicked) rows = rows.filter(function (item) { return peHasNode(item.machine, item.node); });
     var onlyBtn = $("pe-only-picked");
     if (onlyBtn) {
       onlyBtn.className = st.onlyPicked ? "primary" : "";
@@ -2044,9 +2088,13 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
       if (st.machines.length) bits.push("机器 " + st.machines.join("、"));
       if (st.tunnel) bits.push("隧道 " + (st.tunnel === "fixed" ? "固定" : "临时"));
       if (String(st.search || "").trim()) bits.push("搜「" + String(st.search).trim() + "」");
-      var covered = st.picked.reduce(function (acc, k) { return acc + (groupCount[k] || 0); }, 0);
+      var covered = all.filter(function (item) { return peHasNode(item.machine, item.node); }).length;
+      var pickedGroups = Object.keys(all.reduce(function (acc, item) {
+        if (peHasNode(item.machine, item.node)) acc[identKey(item.machine, item.node)] = 1;
+        return acc;
+      }, {})).length;
       shownEl.textContent = "当前显示 " + rows.length + " / " + all.length + " 个节点（" + (bits.length ? bits.join(" · ") : "没有筛选")
-        + "）；已勾选 " + st.picked.length + " 组（机器 + 协议），实际覆盖 " + covered + " 个节点";
+        + "）；已勾选 " + pickedGroups + " 组（机器 + 协议），实际覆盖 " + covered + " 个节点";
     }
     list.innerHTML = "";
     if (!rows.length) {
@@ -2057,17 +2105,16 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     }
     rows.forEach(function (hit) {
       var inMaster = hit.node.in_sub !== false;
-      var ikey = identKey(hit.machine, hit.node);
       var row = document.createElement("div"); row.className = "subnode pe-node" + (inMaster ? "" : " off");
       var box = document.createElement("input"); box.type = "checkbox";
       /* 勾的是「这台机器的这个协议」，不是这条链接：以后域名变了还认得。
          上面那几排胶囊只用来把列表缩小，勾不勾跟它们无关。 */
-      box.checked = peHas(ikey);
+      box.checked = peHasNode(hit.machine, hit.node);
       box.disabled = !inMaster;
       box.title = inMaster
         ? "勾上 = 记下「" + hit.machine + " + " + (hit.node.cls || hit.node.kind) + "」这个身份，以后隧道换域名、端口改了也照样认得它"
         : "这条在主订阅里没启用，先去「订阅中的节点」勾上";
-      box.onchange = function () { peToggle(ikey, box.checked); };
+      box.onchange = function () { peToggleRow(hit.machine, hit.node, box.checked); };
       var tag = document.createElement("span"); tag.className = "ptag";
       tag.textContent = hit.node.cls_label || hit.node.label || hit.node.kind || "";
       var meta = document.createElement("div"); meta.className = "nlmeta";
@@ -2144,7 +2191,15 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     presetStatus("正在保存…", null);
     return api("/presets/" + encodeURIComponent(name), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (data) {
-        var msg = "已保存 " + data.preset.name + "：绑定 " + st.picked.length + " 组（机器 + 协议），隧道换域名也认";
+        var seenGroups = [];
+        (state.sub.machines || []).forEach(function (m) {
+          (m.nodes || []).forEach(function (n) {
+            if (!peHasNode(m.machine, n)) return;
+            var gk = identKey(m.machine, n);
+            if (seenGroups.indexOf(gk) < 0) seenGroups.push(gk);
+          });
+        });
+        var msg = "已保存 " + data.preset.name + "：绑定 " + seenGroups.length + " 组（机器 + 协议），隧道换域名也认";
         presetStatus(msg, true);
         /* 保存成功后先留着面板，让人看到「已保存」，3 秒后再收起 */
         /* 新建成功后必须切成编辑态：否则再点一次「保存档案」还带着 create:true，
@@ -2184,7 +2239,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     var ms = (state.sub && state.sub.machines) || [];
     ms.forEach(function (m) {
       (m.nodes || []).forEach(function (n) {
-        if (keys.indexOf(identKey(m.machine, n)) >= 0) out.push({ machine: m.machine, n: n });
+        if (keys.some(function (key) { return identMatches(key, m.machine, n); })) out.push({ machine: m.machine, n: n });
         else if (!keys.length && links.indexOf(n.id) >= 0) out.push({ machine: m.machine, n: n });
       });
     });
@@ -3426,8 +3481,7 @@ hy2  vless-reality  anytls  vmess  vless  trojan-argo   ← 没排过，接在�
     cancelPresetClose();
     peRows().forEach(function (hit) {
       if (hit.node.in_sub === false) return;
-      var key = identKey(hit.machine, hit.node);
-      if (!peHas(key)) state.presetEdit.picked.push(key);
+      if (!peHasNode(hit.machine, hit.node)) state.presetEdit.picked.push(identKey(hit.machine, hit.node));
     });
     renderPresetEditor();
   };
@@ -5026,6 +5080,10 @@ function nodeClassLabel(cls) {
     const tail = m[2] === "argo" && m[3] ? "Argo" + (m[3] === "fixed" ? "固定" : "临时") : m[2][0].toUpperCase() + m[2].slice(1);
     return protocolLabel(m[1]) + "·" + tail;
   }
+  /* 通用接入方式后缀：vless-ws / vless-xhttp / trojan-ws … 不维护白名单，
+     链接里出现新的 type 就自动多一个细分类型和标签。 */
+  const t = /^([a-z0-9]+)-([a-z0-9]{1,16})$/.exec(key);
+  if (t && PROTOCOL_LABELS[t[1]]) return protocolLabel(t[1]) + "·" + t[2].toUpperCase();
   return protocolLabel(key);
 }
 
@@ -5052,6 +5110,14 @@ function tunnelKind(node) {
   return argoKind(parsed);
 }
 
+/* 接入方式：vless/trojan 的 type=、vmess 的 net= 都会进 parsed.network。
+ * 只看链接本身，不维护枚举——以后冒出新的 type 自动成为一个新的细分后缀。 */
+function transportOf(parsed) {
+  let raw = String((parsed && parsed.network) || "").trim().toLowerCase();
+  if (raw === "websocket") raw = "ws";
+  return /^[a-z0-9]{1,16}$/.test(raw) ? raw : "";
+}
+
 function nodeClassOf(node) {
   const kind = nodeKind(node);
   if (kind !== "vless" && kind !== "vmess" && kind !== "trojan") return kind;
@@ -5064,12 +5130,16 @@ function nodeClassOf(node) {
   const name = String((node && node.name) || parsed.name || "").toLowerCase();
   const network = String(parsed.network || "").toLowerCase();
   const ws = network === "ws" || network === "websocket" || path !== "" || host !== "";
-  if (!ws) return kind;
-  if (path.indexOf("-cdn") !== -1) return kind + "-cdn";
-  if (path.indexOf("argo") !== -1 || name.indexOf("argo") !== -1) return kind + "-argo";
-  if (path.indexOf("cdn") !== -1 || name.indexOf("cdn") !== -1) return kind + "-cdn";
-  if (/\.trycloudflare\.com$/.test(server) || /cfargotunnel/.test(server)) return kind + "-argo";
-  return kind;
+  if (ws) {
+    if (path.indexOf("-cdn") !== -1) return kind + "-cdn";
+    if (path.indexOf("argo") !== -1 || name.indexOf("argo") !== -1) return kind + "-argo";
+    if (path.indexOf("cdn") !== -1 || name.indexOf("cdn") !== -1) return kind + "-cdn";
+    if (/\.trycloudflare\.com$/.test(server) || /cfargotunnel/.test(server)) return kind + "-argo";
+  }
+  /* 普通节点按接入方式再分一层：vless-ws / vless-xhttp / trojan-ws / vmess-grpc …
+     排序仍然看 rank(argo/cdn/reality/plain) + kind + order/name，与以前完全一致。 */
+  const transport = transportOf(parsed);
+  return transport ? kind + "-" + transport : kind;
 }
 
 function protocolStats(nodes) {
