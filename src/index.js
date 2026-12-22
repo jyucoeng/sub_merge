@@ -5170,7 +5170,14 @@ function nodeClassOf(node) {
 
 function protocolStats(nodes) {
   const counts = new Map();
+  const seen = new Set();
   for (const node of nodes || []) {
+    /* 手动层和上报层可能有同一条节点：按身份去重，统计才和订阅里实际看到的条数一致 */
+    const id = linkIdentity(node && node.link);
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
     const kind = nodeKind(node);
     counts.set(kind, (counts.get(kind) || 0) + 1);
   }
@@ -5473,6 +5480,7 @@ async function report(request, env, machine) {
       nodes: manualNodes.length + state.nodes.filter((n) => !manualIds.has(linkIdentity(n.link))).length,
       auto_nodes: state.nodes.length,
       manual_nodes: manualNodes.length,
+      manual: manualNodes.length > 0,
       sources: state.sources,
       updated_at: existing.updated_at,
     });
@@ -5528,7 +5536,7 @@ async function getOne(env, machine, token, request) {
   const allowed = await loadAllowedProtocols(env, machine);
   const disabled = [...(await loadDisabledGlobal(env))];
   const filter = filterOf(request);
-  const key = subCacheKey("one:" + machine + (rules ? ":" + rules.rev : "") + "|" + allowed.join(",") + "|" + await disabledCacheRev(disabled) + filterKey(filter), format, [], [record]);
+  const key = await subCacheKey("one:" + machine + (rules ? ":" + rules.rev : "") + "|" + allowed.join(",") + "|" + await disabledCacheRev(disabled) + filterKey(filter), format, [], [record]);
   const hit = subCacheGet(key);
   if (hit) {
     return cachedSubResponse(hit, {
@@ -5846,9 +5854,22 @@ async function servePreset(env, name, token, request, opts) {
   const protocolMap = await loadProtocolMap(env);
   const disabled = await loadDisabledGlobal(env);
   const filter = { protos: preset.protos, tunnel: preset.tunnel, sources: preset.sources || [] };
-  const rev = preset.updated_at + "|" + preset.protos.join("+") + "|" + preset.tunnel + "|" + (preset.sources || []).join("+") + "|" + preset.machines.length + "|" + preset.skips.length + "|" + preset.members.length + "|" + preset.mode + "|" + preset.clashMode;
+  /* 缓存键用实际内容算签名，不只看 updated_at / 长度：同一毫秒内保存两次（或先改 members/skips
+     再立刻拉订阅）时 updated_at 和长度都可能没变，只靠它们会命中旧正文。 */
+  const rev = await sha256Hex(JSON.stringify({
+    updated_at: preset.updated_at,
+    protos: preset.protos,
+    tunnel: preset.tunnel,
+    sources: preset.sources || [],
+    machines: preset.machines,
+    skips: preset.skips,
+    members: preset.members,
+    mode: preset.mode,
+    clashMode: preset.clashMode,
+    format: preset.format,
+  }));
   const liveKey = records.map((r) => `${r.machine}=${(protocolMap.get(r.machine) || []).join("+")}`).join(";") + "#" + await disabledCacheRev(disabled);
-  const key = subCacheKey("preset:" + preset.name + ":" + rev + liveKey + (rules ? ":" + rules.rev : ""), format, order, records);
+  const key = await subCacheKey("preset:" + preset.name + ":" + rev + liveKey + (rules ? ":" + rules.rev : ""), format, order, records);
   const baseHeaders = { "x-preset": encodeURIComponent(preset.name), "x-machines": String(records.length), "x-storage": "d1" };
   const hit = subCacheGet(key);
   if (hit) return cachedSubResponse(hit, {
@@ -5922,7 +5943,7 @@ async function getAll(env, token, request, opts) {
   const disabledGlobal = await loadDisabledGlobal(env);
   const filter = filterOf(request);
   const protocolKey = records.map((r) => `${r.machine}=${(protocolMap.get(r.machine) || []).join("+")}`).join(";") + "#" + await disabledCacheRev(disabledGlobal);
-  const key = subCacheKey("all" + (rules ? ":" + rules.rev : "") + "|" + protocolKey + filterKey(filter), format, order, records);
+  const key = await subCacheKey("all" + (rules ? ":" + rules.rev : "") + "|" + protocolKey + filterKey(filter), format, order, records);
   const hit = subCacheGet(key);
   if (hit) return cachedSubResponse(hit, {
     ...baseHeaders,
@@ -5985,16 +6006,19 @@ async function putNodeOrder(request, env, machine) {
   const raw = data && Array.isArray(data.order) ? data.order : null;
   if (!raw) return json({ ok: false, error: "order must be an array" }, 400);
   if (raw.length > 5000) return json({ ok: false, error: "too many entries" }, 400);
+  const old = await loadRecord(env, machine);
+  if (!old) return json({ ok: false, error: "subscription not found" }, 404);
+  /* 只保留这台机器里真实存在的节点身份：库里没有的（比如别的机器的节点或已经删掉的节点）
+     不能留在 auto_order 里，否则以后同名节点再出现会突然插到前面，还会把这一列越撑越大。 */
+  const known = recordNodeIds(old);
   const order = [];
   const seen = new Set();
   for (const item of raw) {
     const key = linkIdentity(String(item == null ? "" : item));
-    if (!key || seen.has(key)) continue;
+    if (!key || seen.has(key) || !known.has(key)) continue;
     seen.add(key);
     order.push(key);
   }
-  const old = await loadRecord(env, machine);
-  if (!old) return json({ ok: false, error: "subscription not found" }, 404);
   await saveRecord(env, { ...old, auto_order: order });
   return json({ ok: true, machine, auto_order: order });
 }
@@ -6134,9 +6158,9 @@ async function putProtocols(request, env, machine) {
   const saved = await saveAllowedProtocols(env, machine, data.protocols);
   const record = await loadRecord(env, machine);
   if (!record) return json({ ok: true, machine, protocols: saved, nodes: 0, protocol_stats: [] });
-  const every = [...(record.manual_nodes || []), ...(await autoNodesOf(record))];
-  const nodes = await nodesOf(record, saved);
-  return json({ ok: true, machine, protocols: saved, nodes: nodes.length, every: every.length, protocol_stats: protocolStats(every) });
+  const entries = await nodeEntries(record, []);
+  const nodes = await nodesOf(record, saved, await loadDisabledGlobal(env));
+  return json({ ok: true, machine, protocols: saved, nodes: nodes.length, every: entries.length, protocol_stats: protocolStats(entries) });
 }
 
 async function putNodeConfig(request, env, machine) {
@@ -6931,10 +6955,18 @@ function linkUrl(link) {
   };
 }
 
+/* tuic 的这两个值会直接拼进 Clash YAML（不加引号），只允许普通 token 字符，
+   否则查询参数里的换行/冒号能把 YAML 结构撑开。 */
+function safeToken(value, fallback) {
+  const text = String(value || "").trim();
+  return /^[a-z0-9_-]{1,32}$/i.test(text) ? text : fallback;
+}
+
 function parseLink(link) {
   try {
-    if (link.startsWith("vmess://")) return parseVmess(link);
-    if (link.startsWith("ss://")) return parseShadowsocks(link);
+    const lower = String(link || "").toLowerCase();
+    if (lower.startsWith("vmess://")) return parseVmess(link);
+    if (lower.startsWith("ss://")) return parseShadowsocks(link);
     const u = linkUrl(link);
     if (!u) return null;
     const kind = u.protocol.replace(/:$/, "").toLowerCase();
@@ -6950,7 +6982,7 @@ function parseLink(link) {
     }
     if (kind === "anytls") return { ...base, password: safeDecode(u.username), tls: true, sni: q.get("sni") || "" };
     if (kind === "hysteria2" || kind === "hy2") return { ...base, kind: "hy2", password: safeDecode(u.username), tls: true, sni: q.get("sni") || "", obfs: q.get("obfs") || "", obfsPassword: q.get("obfs-password") || "" };
-    if (kind === "tuic") return { ...base, uuid: safeDecode(u.username), password: safeDecode(u.password), tls: true, sni: q.get("sni") || "", congestion: q.get("congestion_control") || "bbr", relay: q.get("udp_relay_mode") || "native" };
+    if (kind === "tuic") return { ...base, uuid: safeDecode(u.username), password: safeDecode(u.password), tls: true, sni: q.get("sni") || "", congestion: safeToken(q.get("congestion_control"), "bbr"), relay: safeToken(q.get("udp_relay_mode"), "native") };
     if (kind === "trojan") {
       const security = (q.get("security") || "").toLowerCase();
       return { ...base, password: safeDecode(u.username), tls: true, reality: security === "reality", sni: q.get("sni") || "", network: q.get("type") || "tcp", path: q.get("path") || "", host: q.get("host") || "", pbk: q.get("pbk") || "", sid: q.get("sid") || "", fp: q.get("fp") || "chrome" };
@@ -6962,11 +6994,15 @@ function parseLink(link) {
 
 function parseVmess(link) {
   try {
-    const raw = decodeBase64(link.slice("vmess://".length));
-    const j = JSON.parse(raw);
+    const raw = link.slice("vmess://".length);
+    /* 有些客户端会在 vmess 链接尾巴上加 #名字；base64 里不能有 #，先切掉再解码 */
+    const cut = raw.indexOf("#");
+    const payload = cut >= 0 ? raw.slice(0, cut) : raw;
+    const fragment = cut >= 0 ? safeDecode(raw.slice(cut + 1)).trim() : "";
+    const j = JSON.parse(decodeBase64(payload));
     const port = j.port == null || j.port === "" ? 443 : Number(j.port);
     if (!j.add || !j.id || !Number.isInteger(port) || port < 1 || port > 65535) return null;
-    return { kind: "vmess", server: j.add, port, name: j.ps || `VMess-${j.add}`, uuid: j.id, alterId: Number(j.aid || 0), cipher: j.scy || "auto", tls: String(j.tls || "") === "tls", sni: j.sni || j.host || "", network: j.net || "tcp", path: j.path || "", host: j.host || "", insecure: false };
+    return { kind: "vmess", server: j.add, port, name: j.ps || fragment || `VMess-${j.add}`, uuid: j.id, alterId: Number(j.aid || 0), cipher: j.scy || "auto", tls: String(j.tls || "") === "tls", sni: j.sni || j.host || "", network: j.net || "tcp", path: j.path || "", host: j.host || "", insecure: false };
   } catch { return null; }
 }
 
@@ -7089,16 +7125,24 @@ function subResponse(nodes, request, extraHeaders) {
 }
 
 /* 生成结果缓存：客户端每次拉订阅都要重算 YAML，命中后直接返回上一次的字符串。
- * key 覆盖所有影响输出的东西（格式、机器顺序、每行的 updated_at/hash/manual），
- * 任何一次上报或手动保存都会换 key，因此不存在脏读。 */
+ * key 覆盖所有影响输出的东西（格式、机器顺序、节点内容、手动层、自定顺序、规则版本），
+ * 任何一次上报、手动保存或档案改动都会换 key，因此不存在脏读。 */
 const SUB_CACHE = new Map();
 const SUB_CACHE_MAX = 8;
 const SUB_CACHE_MAX_BYTES = 512 * 1024;
 
-function subCacheKey(tag, format, order, records) {
-  /* auto_order 必须进缓存键：它只存在 machines.auto_order_json 里，不改 updated_at/hash，
-     漏了就会在订阅缓存过期前一直吐旧顺序——面板改了、订阅没变，很难查。 */
-  const parts = records.map((r) => [r.machine, r.updated_at, r.hash, r.manual ? 1 : 0, (r.auto_order || []).join("\u0004")].join("\u0001"));
+async function subCacheKey(tag, format, order, records) {
+  /* auto_order / manual_nodes 只存在 machines 表里，不一定改 hash；只靠 updated_at（毫秒级）
+     在同一毫秒内连续保存两次时会撞出同一个 key，订阅就继续吐旧正文。这里把手动层和
+     自动层的内容也哈希进 key，彻底不依赖时间戳精度。 */
+  const parts = await Promise.all(records.map(async (r) => [
+    r.machine,
+    r.updated_at,
+    r.hash,
+    r.manual ? 1 : 0,
+    (r.auto_order || []).join("\u0004"),
+    await sha256Hex(JSON.stringify({ manual: r.manual_nodes || [], auto: r.nodes || [] })),
+  ].join("\u0001")));
   return [tag, format, order.join("\u0003"), parts.join("\u0002")].join("\u0000");
 }
 
@@ -7521,7 +7565,9 @@ async function loadClashRules(env) {
     try {
       const doc = JSON.parse(raw);
       const normalized = normalizeClashRules(doc);
-      return { ...normalized, custom: true, rev: String(doc.updated_at || JSON.stringify(normalized).length) };
+      /* 规则内容决定输出，rev 直接用内容哈希：同一毫秒内保存两次 updated_at 可能一样，
+         只靠时间戳会命中旧规则生成的缓存正文。 */
+      return { ...normalized, custom: true, rev: "custom:" + await sha256Hex(JSON.stringify(normalized)) };
     } catch {
       // 存进去的规则坏了就退回默认，别让订阅直接 500
     }

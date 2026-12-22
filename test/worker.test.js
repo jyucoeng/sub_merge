@@ -332,6 +332,21 @@ function call(env, method, path, body, headers = {}) {
   );
 }
 
+/* 把 new Date() 冻在同一毫秒，用来复现「同一毫秒内连续保存两次」时的缓存键碰撞。 */
+async function withFrozenDate(iso, fn) {
+  const RealDate = globalThis.Date;
+  class FrozenDate extends RealDate {
+    constructor(...args) { if (args.length === 0) super(iso); else super(...args); }
+    static now() { return new RealDate(iso).getTime(); }
+  }
+  globalThis.Date = FrozenDate;
+  try {
+    return await fn();
+  } finally {
+    globalThis.Date = RealDate;
+  }
+}
+
 test("health", async () => {
   const res = await call(makeEnv(), "GET", "/health");
   assert.equal(res.status, 200);
@@ -3653,4 +3668,159 @@ test("reports cannot create new machines whose names end with a status tag", asy
   assert.equal(list.machines.length, 0);
   const ok = await call(env, "POST", `/api/v1/report/${encodeURIComponent("机房")}`, b64(link), auth);
   assert.equal(ok.status, 200, await ok.text());
+});
+
+test("an unchanged report keeps the same response fields as a changed one", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-01";
+  const first = await (await call(env, "POST", "/api/v1/report/shape", b64(link), auth)).json();
+  assert.equal(first.changed, true);
+  assert.equal(first.manual, false);
+  const again = await (await call(env, "POST", "/api/v1/report/shape", b64(link), auth)).json();
+  assert.equal(again.changed, false);
+  assert.equal(again.manual, false, "幂等返回也要带上 manual 字段");
+  await call(env, "PUT", "/api/v1/nodes/shape", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  const third = await (await call(env, "POST", "/api/v1/report/shape", b64(link), auth)).json();
+  assert.equal(third.changed, false);
+  assert.equal(third.manual, true);
+});
+
+test("saved node order drops identities that are not on the machine", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const a = "vless://11111111-1111-4111-8111-111111111111@a.example.com:443?security=tls#A";
+  const b = "hysteria2://pw@b.example.com:443?sni=x#B";
+  await call(env, "POST", "/api/v1/report/ordfilter", b64([a, b].join("\n")), auth);
+  const ghost = "vless://99999999-9999-4999-8999-999999999999@ghost.example.com:443?security=tls";
+  const idA = a.split("#")[0];
+  const idB = b.split("#")[0];
+  const res = await call(env, "PUT", "/api/v1/nodes/ordfilter/order", JSON.stringify({ order: [ghost, idA, idB, idA] }), jsonAuth);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.deepEqual(data.auto_order, [idA, idB], "不在这台机器上的身份要剔掉，重复项只留一次");
+  const panel = await (await call(env, "GET", "/api/v1/nodes/ordfilter", null, auth)).json();
+  assert.deepEqual(panel.auto_order, [idA, idB]);
+});
+
+test("protocol stats count a node pinned in both layers once, and putProtocols respects disabled nodes", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const a = "vless://11111111-1111-4111-8111-111111111111@a.example.com:443?security=tls#A";
+  const b = "hysteria2://pw@b.example.com:443?sni=x#B";
+  await call(env, "POST", "/api/v1/report/pstat", b64([a, b].join("\n")), auth);
+  await call(env, "PUT", "/api/v1/nodes/pstat", JSON.stringify({ nodes: [{ link: a }] }), jsonAuth);
+
+  let cfg = await (await call(env, "GET", "/api/v1/nodes/pstat", null, auth)).json();
+  assert.equal(cfg.nodes.length, 2, "手动层和上报层同一条节点合并成一条");
+  assert.deepEqual(cfg.protocol_stats.map((x) => [x.kind, x.count]).sort(), [["hy2", 1], ["vless", 1]], "同一条节点不能统计两次");
+
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const idA = view.machines.find((m) => m.machine === "pstat").nodes.find((n) => n.link.includes("a.example.com")).id;
+  await call(env, "PUT", "/api/v1/sub/disabled", JSON.stringify({ disabled: [idA] }), jsonAuth);
+
+  const res = await (await call(env, "PUT", "/api/v1/nodes/pstat/protocols", JSON.stringify({ protocols: [] }), jsonAuth)).json();
+  assert.equal(res.every, 2, "every 按唯一节点数算（包含被排除的）");
+  assert.equal(res.nodes, 1, "nodes 要和实际订阅一致，排除掉的节点不算");
+  assert.deepEqual(res.protocol_stats.map((x) => [x.kind, x.count]).sort(), [["hy2", 1], ["vless", 1]]);
+});
+
+test("vmess links keep working with a #name fragment, and schemes are case-insensitive", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const vmessPayload = b64(JSON.stringify({ v: "2", ps: "", add: "1.2.3.4", port: "443", id: "11111111-1111-4111-8111-111111111111", aid: "0", net: "ws", path: "/vm", tls: "tls" }));
+  const vmessFrag = "vmess://" + vmessPayload + "#vmess-名字";
+  const upperVmess = "VMESS://" + b64(JSON.stringify({ v: "2", ps: "大写-vmess", add: "1.2.3.5", port: "443", id: "11111111-1111-4111-8111-111111111111" }));
+  const upperSs = "SS://" + b64("aes-256-gcm:pass@1.2.3.6:8388") + "#大写-ss";
+  const res = await call(env, "PUT", "/api/v1/nodes/case-parse", JSON.stringify({ nodes: [{ link: vmessFrag }, { link: upperVmess }, { link: upperSs }] }), auth);
+  const raw = await res.text();
+  assert.equal(res.status, 200, raw);
+  const data = JSON.parse(raw);
+  assert.deepEqual(data.nodes.map((n) => n.name).sort(), ["vmess-名字", "大写-ss", "大写-vmess"].sort());
+  const clash = await (await call(env, "GET", `/sub/case-parse/${TOKEN}?format=proxies`)).text();
+  assert.ok(clash.includes('name: "vmess-名字"'));
+});
+
+test("subscription cache follows manual node content even within the same millisecond", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const a = "vless://11111111-1111-4111-8111-111111111111@a.example.com:443?security=tls#A";
+  const b = "vless://22222222-2222-4222-8222-222222222222@b.example.com:443?security=tls#B";
+  await withFrozenDate("2026-12-22T05:00:00.000Z", async () => {
+    await call(env, "PUT", "/api/v1/nodes/cache-man", JSON.stringify({ nodes: [{ link: a }] }), jsonAuth);
+    let res = await call(env, "GET", `/sub/cache-man/${TOKEN}`);
+    assert.equal(res.headers.get("x-sub-cache"), "miss");
+    assert.ok(unb64(await res.text()).includes("a.example.com"));
+    await call(env, "PUT", "/api/v1/nodes/cache-man", JSON.stringify({ nodes: [{ link: b }] }), jsonAuth);
+    res = await call(env, "GET", `/sub/cache-man/${TOKEN}`);
+    assert.equal(res.headers.get("x-sub-cache"), "miss", "同一毫秒的 updated_at 不能让旧手动节点正文命中");
+    const text = unb64(await res.text());
+    assert.ok(text.includes("b.example.com") && !text.includes("a.example.com"));
+  });
+});
+
+test("preset subscription cache follows skips/members content within the same millisecond", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const a = "vless://11111111-1111-4111-8111-111111111111@a.example.com:443?security=tls#A";
+  const b = "vless://22222222-2222-4222-8222-222222222222@b.example.com:443?security=tls#B";
+  const idA = a.split("#")[0];
+  const idB = b.split("#")[0];
+  await call(env, "PUT", "/api/v1/nodes/cache-preset", JSON.stringify({ nodes: [{ link: a }, { link: b }] }), jsonAuth);
+  await withFrozenDate("2026-12-22T05:00:00.000Z", async () => {
+    await call(env, "PUT", "/api/v1/presets/cache-p", JSON.stringify({ mode: "members", members: ["cache-preset::vless"], skips: [idA], create: true }), jsonAuth);
+    let res = await call(env, "GET", `/sub/p/cache-p/${TOKEN}`);
+    assert.equal(res.headers.get("x-sub-cache"), "miss");
+    let text = unb64(await res.text());
+    assert.ok(text.includes("b.example.com") && !text.includes("a.example.com"));
+    await call(env, "PUT", "/api/v1/presets/cache-p", JSON.stringify({ skips: [idB] }), jsonAuth);
+    res = await call(env, "GET", `/sub/p/cache-p/${TOKEN}`);
+    assert.equal(res.headers.get("x-sub-cache"), "miss", "同一毫秒、同样长度的 skips 变化不能让旧正文命中");
+    text = unb64(await res.text());
+    assert.ok(text.includes("a.example.com") && !text.includes("b.example.com"));
+  });
+});
+
+test("clash rules cache follows rule content within the same millisecond", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@a.example.com:443?security=tls#A";
+  await call(env, "PUT", "/api/v1/nodes/cache-rules", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  const rules1 = { groups: [{ name: "分组甲", type: "select", members: ["DIRECT"] }], rulesets: [] };
+  const rules2 = { groups: [{ name: "分组乙", type: "select", members: ["DIRECT"] }], rulesets: [] };
+  await withFrozenDate("2026-12-22T05:00:00.000Z", async () => {
+    let res = await call(env, "PUT", "/api/v1/clash/rules", JSON.stringify(rules1), jsonAuth);
+    assert.equal(res.status, 200);
+    res = await call(env, "GET", `/sub/cache-rules/${TOKEN}?format=clash`);
+    assert.equal(res.headers.get("x-sub-cache"), "miss");
+    let yaml = await res.text();
+    assert.ok(yaml.includes("分组甲"));
+    await call(env, "PUT", "/api/v1/clash/rules", JSON.stringify(rules2), jsonAuth);
+    res = await call(env, "GET", `/sub/cache-rules/${TOKEN}?format=clash`);
+    assert.equal(res.headers.get("x-sub-cache"), "miss", "同一毫秒的 updated_at 不能让旧规则正文命中");
+    yaml = await res.text();
+    assert.ok(yaml.includes("分组乙") && !yaml.includes("分组甲"));
+  });
+});
+
+test("tuic congestion and relay values cannot inject extra lines into clash output", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const tuic = "tuic://uuid:pw@de.example.io:443?sni=c.example.com&congestion_control=bbr%0Ainjected%3A%20yes&udp_relay_mode=native%0Abad#tuic-inject";
+  const put = await call(env, "PUT", "/api/v1/nodes/inject", JSON.stringify({ nodes: [{ link: tuic }] }), auth);
+  assert.equal(put.status, 200, await put.text());
+  const clash = await (await call(env, "GET", `/sub/inject/${TOKEN}?format=proxies`)).text();
+  assert.ok(clash.includes("congestion-controller: bbr"));
+  assert.ok(clash.includes("udp-relay-mode: native"));
+  assert.ok(!clash.split("\n").some((line) => line.trim() === "bad" || line.trim() === "injected: yes"));
+  const sb = JSON.parse(await (await call(env, "GET", `/sub/inject/${TOKEN}?format=singbox`)).text());
+  const out = sb.outbounds.find((o) => o.tag === "tuic-inject");
+  assert.equal(out.congestion_control, "bbr");
+  assert.equal(out.udp_relay_mode, "native");
 });
