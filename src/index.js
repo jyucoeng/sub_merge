@@ -4115,6 +4115,7 @@ async function handleRequest(request, env) {
     if (!dbEnv(env)) return missingConfig("DB");
     let data = {};
     try { data = JSON.parse(await request.text() || "{}"); } catch { return json({ ok: false, error: "invalid json body" }, 400); }
+    if (!data || typeof data !== "object" || Array.isArray(data)) return json({ ok: false, error: "invalid json body" }, 400);
     const password = typeof data.password === "string" ? data.password.trim() : "";
     const username = typeof data.username === "string" ? data.username.trim() : "";
     if (!password) return json({ ok: false, error: "password is required" }, 400);
@@ -4499,7 +4500,7 @@ async function handleRequest(request, env) {
     try { body = await request.json(); } catch (err) { return json({ ok: false, error: "invalid JSON body" }, 400); }
     /* 批量删除是 POST（不是 DELETE），入口那层拦不到，这里单独核对同一把令牌 */
     if (!deleteTokenOk(env, request, body)) return deleteTokenRequired();
-    return deleteMachinesBulk(env, (body && body.machines) || []);
+    return deleteMachinesBulk(env, body && body.machines);
   }
 
   m = path.match(/^\/api\/v1\/machines(?:\/([^/]+))?$/);
@@ -5455,6 +5456,7 @@ async function report(request, env, machine) {
   if (!source) return json({ ok: false, error: "invalid source name" }, 400);
   const hash = await sha256Hex(content);
   const old = await loadRecord(env, machine);
+  if (!old && MACHINE_STATUS_SUFFIX.test(machine)) return json({ ok: false, error: MACHINE_STATUS_ERROR }, 400);
   const existing = (await loadReports(env, machine)).find((item) => item.source === source);
   if (existing && existing.hash === hash) {
     // 同一个上报源内容没变：不写库，也不动别的源
@@ -5599,6 +5601,7 @@ async function putPreset(request, env, name) {
   const text = await request.text();
   let data;
   try { data = JSON.parse(text || "{}"); } catch { return json({ ok: false, error: "invalid json body" }, 400); }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return json({ ok: false, error: "invalid json body" }, 400);
 
   const existing = await findPreset(env, name);
   /* 新建时撞上已有标识：直接 409，别把别人的档案悄悄覆盖掉 */
@@ -5698,13 +5701,14 @@ async function togglePresetNode(request, env, name) {
   if (!dbEnv(env)) return missingConfig("DB");
   let data;
   try { data = JSON.parse((await request.text()) || "{}"); } catch { return json({ ok: false, error: "invalid json body" }, 400); }
-  const id = String(data.id || "").trim();
+  if (!data || typeof data !== "object" || Array.isArray(data)) return json({ ok: false, error: "invalid json body" }, 400);
+  const id = linkIdentity(String(data.id || "").trim());
   if (!id) return json({ ok: false, error: "id is required" }, 400);
   if (id.length > PRESET_LINK_MAX) return json({ ok: false, error: `id too long: ${id.length} > ${PRESET_LINK_MAX} bytes` }, 400);
   const preset = await findPreset(env, name);
   if (!preset) return json({ ok: false, error: "preset not found" }, 404);
   const on = data.on === true || data.on === "true" || data.on === 1;
-  const skips = preset.skips.filter((x) => x !== id);
+  const skips = preset.skips.filter((x) => linkIdentity(x) !== id);
   if (!on) skips.push(id);
   const now = new Date().toISOString();
   await env.DB.prepare("UPDATE presets SET skips = ?2, updated_at = ?3 WHERE name = ?1")
@@ -5757,6 +5761,7 @@ async function putLink(request, env) {
   const text = await request.text();
   let data;
   try { data = JSON.parse(text || "{}"); } catch { return json({ ok: false, error: "invalid json body" }, 400); }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return json({ ok: false, error: "invalid json body" }, 400);
   const presetName = String(data.preset == null ? "" : data.preset).trim();
   const wholeSub = presetName === "";
   if (!wholeSub) {
@@ -5871,7 +5876,7 @@ async function servePreset(env, name, token, request, opts) {
      订阅拉下来却是「所有机器的第 1 个节点排一起、第 2 个排一起」——rk 相同的机器
      一旦按节点下标 i 排序就会这样交错。改成 rk 相同时先按机器名分组，i 只做组内次要键。 */
   items.sort((a, b) => a.rk - b.rk || String(a.m).localeCompare(String(b.m)) || a.i - b.i);
-  const skipSet = new Set(preset.skips);
+  const skipSet = new Set(preset.skips.map(linkIdentity));
   /* 成员两种格式：新的是「机器::协议类」身份，老的是节点链接。
      身份能扛住隧道换域名、端口/UUID 变化；协议类对不上时退回基础协议名，
      这样一台机器从 argo 换成固定隧道，勾的那条也不会凭空消失。 */
@@ -5882,7 +5887,8 @@ async function servePreset(env, name, token, request, opts) {
       return at > 0 ? { machine: key.slice(0, at), cls: key.slice(at + 2) } : null;
     })
     .filter(Boolean);
-  const memberLinks = new Set(preset.members.filter((key) => key.indexOf("://") >= 0));
+  /* 老档案里的节点链接可能还带着 #名字，统一按身份（去掉 # 之后）比较 */
+  const memberLinks = new Set(preset.members.filter((key) => key.indexOf("://") >= 0).map(linkIdentity));
   const byIdent = (item) => memberIdents.some((ident) => ident.machine === item.m && (ident.cls === nodeClassOf(item.node) || ident.cls === nodeKind(item.node)));
   const nodes = items
     .filter((item) => (byMember ? memberLinks.has(linkIdentity(item.node.link)) || byIdent(item) : matchesFilter(item.node, filter)))
@@ -6480,17 +6486,16 @@ async function deleteMachine(env, machine) {
   /* 老版本按机器存的排除键，虽然已经迁到全局，残留的也一并清掉 */
   await deleteSetting(env, disabledKey(machine));
 
-  /* 全局排除清单按「节点身份 = 去掉 #名字 的链接」存。这些节点所在的机器都没了，
-     身份还留着的话，以后同样的节点再从别处冒出来会被静默排除——这正是最难查的那种问题。 */
+  /* 全局排除清单按「节点身份 = 去掉 #名字 的链接」存。只有所有机器里都没了这个节点才清掉身份；
+     别的机器还留着同一节点时不能删，否则删一台机器会把剩下那台上的排除状态悄悄解除。 */
   if (record) {
-    const ids = new Set();
-    for (const node of record.nodes || []) ids.add(linkIdentity(node && node.link));
-    for (const node of record.manual_nodes || []) ids.add(linkIdentity(node && node.link));
-    ids.delete("");
+    const ids = recordNodeIds(record);
     if (ids.size) {
       const global = await loadDisabledGlobal(env);
+      const remaining = new Set();
+      for (const other of await loadAllRecords(env)) for (const id of recordNodeIds(other)) remaining.add(id);
       let changed = false;
-      for (const id of ids) if (global.delete(id)) changed = true;
+      for (const id of ids) if (!remaining.has(id) && global.delete(id)) changed = true;
       if (changed) await saveDisabledGlobal(env, [...global]);
     }
   }
@@ -6556,9 +6561,10 @@ const BULK_DELETE_MAX = 200;
 async function deleteMachinesBulk(env, rawList) {
   const db = dbEnv(env);
   if (!db) return missingConfig("DB");
+  if (!Array.isArray(rawList)) return json({ ok: false, error: "machines must be an array" }, 400);
   const names = [];
   const seen = new Set();
-  for (const raw of rawList || []) {
+  for (const raw of rawList) {
     const name = String(raw == null ? "" : raw);
     if (!name || seen.has(name) || !MACHINE_RE.test(name)) continue;
     seen.add(name); names.push(name);
@@ -6592,17 +6598,16 @@ async function deleteMachinesBulk(env, rawList) {
   const keptOrder = order.filter((m) => !dead.has(m));
   if (keptOrder.length !== order.length) await putSetting(env, "machine_order", JSON.stringify(keptOrder));
 
-  /* 全局排除清单按「节点身份」存：删掉的机器里的身份一并清掉，
-     否则同样的节点以后从别处冒出来会被静默排除——这正是最难查的那种问题。 */
+  /* 全局排除清单按「节点身份」存：只有所有剩余机器里都没了这个身份才清掉，
+     别的机器还留着同一节点时不能删（否则删除会悄悄解除那台机器上的排除状态）。 */
   const global = await loadDisabledGlobal(env);
+  const remainingIds = new Set();
+  for (const other of await loadAllRecords(env)) for (const id of recordNodeIds(other)) remainingIds.add(id);
   let disabledChanged = false;
   for (const name of existing) {
     const record = records.get(name);
     if (!record) continue;
-    const ids = new Set();
-    for (const node of (record.nodes || []).concat(record.manual_nodes || [])) ids.add(linkIdentity(node && node.link));
-    ids.delete("");
-    for (const id of ids) if (global.delete(id)) disabledChanged = true;
+    for (const id of recordNodeIds(record)) if (!remainingIds.has(id) && global.delete(id)) disabledChanged = true;
   }
   if (disabledChanged) await saveDisabledGlobal(env, [...global]);
 
@@ -6678,6 +6683,16 @@ function linkIdentity(link) {
   const text = String(link || "");
   const cut = text.indexOf("#");
   return cut >= 0 ? text.slice(0, cut) : text;
+}
+
+/* 一条记录里所有节点的身份（手动 + 上报），删除机器清理全局排除清单时用 */
+function recordNodeIds(record) {
+  const ids = new Set();
+  for (const node of (record && (record.nodes || []).concat(record.manual_nodes || [])) || []) {
+    const id = linkIdentity(node && node.link);
+    if (id) ids.add(id);
+  }
+  return ids;
 }
 
 /* 机器内的排序：按协议名的字母升序（anytls → hy2 → tuic → vless → vmess），
@@ -6900,6 +6915,9 @@ function linkUrl(link) {
     port = ci2 >= 0 ? hostport.slice(ci2 + 1) : "";
   }
   if (!host) return null;
+  /* 非方括号的裸 IPv6 或非法端口不能当「没写端口」回退到 443，否则坏链接会被当成有效节点 */
+  if (!v6 && hostport.indexOf(":") !== hostport.lastIndexOf(":")) return null;
+  if (port && !/^\d+$/.test(port)) return null;
   const colon = userinfo.indexOf(":");
   const qi = tail.indexOf("?");
   return {
@@ -6946,8 +6964,8 @@ function parseVmess(link) {
   try {
     const raw = decodeBase64(link.slice("vmess://".length));
     const j = JSON.parse(raw);
-    const port = Number(j.port || 443);
-    if (!j.add || !j.id || !port) return null;
+    const port = j.port == null || j.port === "" ? 443 : Number(j.port);
+    if (!j.add || !j.id || !Number.isInteger(port) || port < 1 || port > 65535) return null;
     return { kind: "vmess", server: j.add, port, name: j.ps || `VMess-${j.add}`, uuid: j.id, alterId: Number(j.aid || 0), cipher: j.scy || "auto", tls: String(j.tls || "") === "tls", sni: j.sni || j.host || "", network: j.net || "tcp", path: j.path || "", host: j.host || "", insecure: false };
   } catch { return null; }
 }
