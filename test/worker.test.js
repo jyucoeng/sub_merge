@@ -3096,3 +3096,102 @@ test("删除要先核对 SUB_TOKEN：光有登录会话不能删", async () => {
   const err = await call(env, "DELETE", "/api/v1/machines/none?token=wrong-token", null, session);
   assert.equal(err.status, 403, "token 错了照样拒绝");
 });
+
+test("renaming a machine keeps its protocol filter and machine-scoped presets", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const vless = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-vless";
+  const hy2 = "hysteria2://pw@jp.example.io:443?sni=a.com#东京-hy2";
+  await call(env, "PUT", "/api/v1/nodes/old-box", JSON.stringify({ nodes: [{ link: vless }, { link: hy2 }] }), jsonAuth);
+  await call(env, "PUT", "/api/v1/nodes/old-box/protocols", JSON.stringify({ protocols: ["vless"] }), jsonAuth);
+  await call(env, "PUT", "/api/v1/presets/only-old", JSON.stringify({ machines: ["old-box"], mode: "rules", create: true }), jsonAuth);
+
+  const names = async (path) => unb64(await (await call(env, "GET", path)).text()).split("\n").filter(Boolean);
+  assert.equal((await names(`/sub/old-box/${TOKEN}`)).length, 1, "前置：旧机器按协议筛后只剩 vless");
+  assert.equal((await names(`/sub/p/only-old/${TOKEN}`)).length, 1, "前置：按机器筛的档案能看到旧机器");
+
+  const res = await call(env, "POST", "/api/v1/machines/old-box/rename", JSON.stringify({ to: "new-box" }), jsonAuth);
+  assert.equal(res.status, 200, await res.text());
+
+  assert.equal((await names(`/sub/new-box/${TOKEN}`)).length, 1, "改名后协议筛选不能丢");
+  assert.equal((await names(`/sub/p/only-old/${TOKEN}`)).length, 1, "改名后按机器筛的档案不能变空");
+  const config = await (await call(env, "GET", "/api/v1/nodes/new-box", null, auth)).json();
+  assert.deepEqual(config.protocols, ["vless"]);
+});
+
+test("subscription cache follows the disabled node set, not just its size", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const a = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-A";
+  const b = "hysteria2://pw@jp.example.io:443?sni=a.com#东京-B";
+  const c = "trojan://pw@sg.example.io:443?security=tls#新加坡-C";
+  await call(env, "PUT", "/api/v1/nodes/cache-dis", JSON.stringify({ nodes: [{ link: a }, { link: b }, { link: c }] }), auth);
+  await call(env, "PUT", "/api/v1/presets/cache-dis", JSON.stringify({ mode: "rules", create: true }), auth);
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const idOf = (host) => view.machines[0].nodes.find((n) => n.link.includes(host)).id;
+  const idA = idOf("hk.example.com");
+  const idB = idOf("jp.example.io");
+
+  const lines = async (path) => unb64(await (await call(env, "GET", path)).text()).split("\n").filter(Boolean);
+
+  await call(env, "PUT", "/api/v1/sub/disabled", JSON.stringify({ disabled: [idA] }), auth);
+  assert.equal((await lines(`/sub/cache-dis/${TOKEN}`)).length, 2);
+  assert.equal((await lines(`/sub/all/${TOKEN}`)).length, 2);
+  assert.equal((await lines(`/sub/p/cache-dis/${TOKEN}`)).length, 2);
+
+  /* 换排除对象但条数不变：缓存键只看数量的话会命中旧正文 */
+  await call(env, "PUT", "/api/v1/sub/disabled", JSON.stringify({ disabled: [idB] }), auth);
+  for (const path of [`/sub/cache-dis/${TOKEN}`, `/sub/all/${TOKEN}`, `/sub/p/cache-dis/${TOKEN}`]) {
+    const res = await call(env, "GET", path);
+    assert.equal(res.headers.get("x-sub-cache"), "miss", `${path} 不该命中旧排除清单的缓存`);
+    const list = unb64(await res.text()).split("\n").filter(Boolean);
+    assert.equal(list.length, 2, path);
+    assert.ok(list.some((line) => line.includes("hk.example.com")), `${path} 应重新包含 A`);
+    assert.ok(!list.some((line) => line.includes("jp.example.io")), `${path} 应排除 B`);
+  }
+});
+
+test("sub/fetch refuses IPv4-mapped IPv6 private hosts before fetching", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const node = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-A";
+  const realFetch = globalThis.fetch;
+  const called = [];
+  globalThis.fetch = async (url) => {
+    called.push(String(url));
+    return new Response(node, { status: 200 });
+  };
+  try {
+    for (const url of [
+      "http://[::ffff:127.0.0.1]/sub",
+      "http://[::ffff:169.254.169.254]/latest/meta-data/",
+      "http://[::ffff:10.0.0.1]/sub",
+      "http://[::ffff:192.168.1.1]/sub",
+      "http://[0:0:0:0:0:ffff:7f00:1]/sub",
+    ]) {
+      const res = await call(env, "POST", "/api/v1/sub/fetch", JSON.stringify({ url }), auth);
+      assert.equal(res.status, 400, url);
+    }
+    assert.deepEqual(called, [], "私网地址不该真的发出请求");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a rules preset can keep only manual or only auto nodes by source", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const manualLink = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-manual";
+  const autoLink = "hysteria2://pw@jp.example.io:443?sni=a.com#东京-auto";
+  await call(env, "POST", "/api/v1/report/mix", b64(autoLink), auth);
+  await call(env, "PUT", "/api/v1/nodes/mix", JSON.stringify({ nodes: [{ link: manualLink }] }), jsonAuth);
+  await call(env, "PUT", "/api/v1/presets/src-manual", JSON.stringify({ mode: "rules", sources: ["manual"], create: true }), jsonAuth);
+  await call(env, "PUT", "/api/v1/presets/src-auto", JSON.stringify({ mode: "rules", sources: ["auto"], create: true }), jsonAuth);
+
+  const names = async (path) => unb64(await (await call(env, "GET", path)).text()).split("\n").filter(Boolean)
+    .map((line) => decodeURIComponent(line.split("#")[1] || ""));
+  assert.deepEqual(await names(`/sub/p/src-manual/${TOKEN}`), ["香港-manual"]);
+  assert.deepEqual(await names(`/sub/p/src-auto/${TOKEN}`), ["东京-auto"]);
+});

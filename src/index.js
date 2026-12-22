@@ -4316,16 +4316,24 @@ async function handleRequest(request, env) {
     if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
     if (h === "::1" || h === "::") return true;
     if (/^f[cd][0-9a-f]{2}:/.test(h) || h.startsWith("fe80:")) return true;
+    const privateV4 = (a, b) => {
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+      return false;
+    };
     const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-    if (!m) return false;
-    const a = Number(m[1]);
-    const b = Number(m[2]);
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
+    if (m) return privateV4(Number(m[1]), Number(m[2]));
+    /* IPv6 里嵌着的 IPv4（::ffff:127.0.0.1 会被 URL 规范成 ::ffff:7f00:1）也要按私网处理，
+       否则拿它当跳板就能绕过上面的 127/10/169.254 检查。 */
+    const mapped = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+    if (mapped) {
+      const hi = parseInt(mapped[1], 16);
+      return privateV4((hi >> 8) & 255, hi & 255);
+    }
     return false;
   }
   function plainFromBase64(raw) {
@@ -5498,7 +5506,7 @@ async function getOne(env, machine, token, request) {
   const allowed = await loadAllowedProtocols(env, machine);
   const disabled = [...(await loadDisabledGlobal(env))];
   const filter = filterOf(request);
-  const key = subCacheKey("one:" + machine + (rules ? ":" + rules.rev : "") + "|" + allowed.join(",") + "|" + disabled.length + filterKey(filter), format, [], [record]);
+  const key = subCacheKey("one:" + machine + (rules ? ":" + rules.rev : "") + "|" + allowed.join(",") + "|" + await disabledCacheRev(disabled) + filterKey(filter), format, [], [record]);
   const hit = subCacheGet(key);
   if (hit) {
     return cachedSubResponse(hit, { "x-machine": encodeURIComponent(machine), "x-updated-at": record.updated_at, "x-nodes": String(hit.nodes), "x-sub-cache": "hit" });
@@ -5795,7 +5803,7 @@ async function servePreset(env, name, token, request, opts) {
   const disabled = await loadDisabledGlobal(env);
   const filter = { protos: preset.protos, tunnel: preset.tunnel, sources: preset.sources || [] };
   const rev = preset.updated_at + "|" + preset.protos.join("+") + "|" + preset.tunnel + "|" + (preset.sources || []).join("+") + "|" + preset.machines.length + "|" + preset.skips.length + "|" + preset.members.length + "|" + preset.mode + "|" + preset.clashMode;
-  const liveKey = records.map((r) => `${r.machine}=${(protocolMap.get(r.machine) || []).join("+")}`).join(";") + "#" + disabled.size;
+  const liveKey = records.map((r) => `${r.machine}=${(protocolMap.get(r.machine) || []).join("+")}`).join(";") + "#" + await disabledCacheRev(disabled);
   const key = subCacheKey("preset:" + preset.name + ":" + rev + liveKey + (rules ? ":" + rules.rev : ""), format, order, records);
   const baseHeaders = { "x-preset": encodeURIComponent(preset.name), "x-machines": String(records.length), "x-storage": "d1" };
   const hit = subCacheGet(key);
@@ -5806,7 +5814,12 @@ async function servePreset(env, name, token, request, opts) {
   for (const record of records) {
     const rk = rank.has(record.machine) ? rank.get(record.machine) : defaultMachineRank(record.machine);
     const nodes = await nodesOf(record, protocolMap.get(record.machine) || [], disabled);
-    for (let i = 0; i < nodes.length; i += 1) items.push({ node: nodes[i], rk, i, m: record.machine });
+    /* 来源筛选看的是节点来自手动层还是上报层；nodesOf 的输出不带 source，这里按身份标上 */
+    const manualIds = new Set(((record && record.manual_nodes) || []).map((n) => linkIdentity(n && n.link)));
+    for (let i = 0; i < nodes.length; i += 1) {
+      const source = manualIds.has(linkIdentity(nodes[i].link)) ? "manual" : "auto";
+      items.push({ node: { ...nodes[i], source }, rk, i, m: record.machine });
+    }
   }
   /* 排序必须和 /api/v1/machines 给出的机器列表一致，否则 UI 里看着是「一台机器一组」，
      订阅拉下来却是「所有机器的第 1 个节点排一起、第 2 个排一起」——rk 相同的机器
@@ -5856,7 +5869,7 @@ async function getAll(env, token, request, opts) {
   const protocolMap = await loadProtocolMap(env);
   const disabledGlobal = await loadDisabledGlobal(env);
   const filter = filterOf(request);
-  const protocolKey = records.map((r) => `${r.machine}=${(protocolMap.get(r.machine) || []).join("+")}`).join(";") + "#" + disabledGlobal.size;
+  const protocolKey = records.map((r) => `${r.machine}=${(protocolMap.get(r.machine) || []).join("+")}`).join(";") + "#" + await disabledCacheRev(disabledGlobal);
   const key = subCacheKey("all" + (rules ? ":" + rules.rev : "") + "|" + protocolKey + filterKey(filter), format, order, records);
   const hit = subCacheGet(key);
   if (hit) return cachedSubResponse(hit, { ...baseHeaders, "x-nodes": String(hit.nodes), "x-sub-cache": "hit" });
@@ -6123,26 +6136,36 @@ async function resetMachine(env, machine) {
   return json({ ok: true, machine, manual: false, cleared, restored: cleared, nodes });
 }
 
-/* 机器改名后，把档案身份里的旧机器名换成新名。返回改动的档案数。
- * members 用 \u0001 分隔存成一条文本，这里只碰「旧名::」开头的那些，其余原样保留。 */
-async function renameIdentityInPresets(env, from, to) {
+/* 机器改名后，把档案里按机器名存的筛选和「机器::协议类」身份都换成新名。返回改动的档案数。
+ * machines / members 都用 \u0001 分隔存成一条文本，这里只换匹配旧名的那些，其余原样保留。 */
+async function renameMachineInPresets(env, from, to) {
   const db = dbEnv(env);
   if (!db) return 0;
   const prefix = from + "::";
   let changed = 0;
   try {
-    const result = await db.prepare("SELECT name, members FROM presets").all();
+    const result = await db.prepare("SELECT name, machines, members, mode FROM presets").all();
     for (const row of (result && result.results) || []) {
-      const list = String(row.members || "").split("\u0001").filter(Boolean);
       let hit = false;
+      const now = new Date().toISOString();
+      const machines = String(row.machines || "").split("\u0001").filter(Boolean);
+      if (machines.includes(from)) {
+        const nextMachines = machines.map((name) => (name === from ? to : name));
+        await db.prepare("UPDATE presets SET machines = ?1, updated_at = ?2 WHERE name = ?3")
+          .bind(nextMachines.join("\u0001"), now, row.name).run();
+        hit = true;
+      }
+      const list = String(row.members || "").split("\u0001").filter(Boolean);
       const next = list.map((key) => {
         if (key.slice(0, prefix.length) !== prefix) return key;
         hit = true;
         return to + "::" + key.slice(prefix.length);
       });
-      if (!hit) continue;
-      await db.prepare("UPDATE presets SET members = ?1, updated_at = ?2 WHERE name = ?3").bind(next.join("\u0001"), new Date().toISOString(), row.name).run();
-      changed += 1;
+      if (next.join("\u0001") !== list.join("\u0001")) {
+        await db.prepare("UPDATE presets SET members = ?1, updated_at = ?2 WHERE name = ?3").bind(next.join("\u0001"), now, row.name).run();
+        hit = true;
+      }
+      if (hit) changed += 1;
     }
   } catch (error) {
     /* 老库可能还没有 presets 表，改名不该因为改档案而失败 */
@@ -6183,9 +6206,16 @@ async function renameMachine(request, env, machine) {
   /* 指向旧名的那些链顺下去，一步改成指向新名 */
   await dbEnv(env).prepare("UPDATE machine_former SET target = ?2 WHERE target = ?1").bind(machine, to).run();
   await setFormer(env, machine, to);
-  /* 档案成员存的是「机器::协议类」身份，机器一改名，旧名就对不上了。
-     这里把档案里的旧机器名一起改掉，省得改名之后订阅悄悄变空。 */
-  const presetsRenamed = await renameIdentityInPresets(env, machine, to);
+  /* 协议筛选按机器名存在 settings（protocols:<机器>）：设置要跟着搬到新名，
+     否则改名后筛选凭空消失，旧名还留一条孤儿设置 */
+  const protocolRaw = await getSetting(env, protocolKey(machine));
+  if (protocolRaw !== null) {
+    await putSetting(env, protocolKey(to), protocolRaw);
+    await deleteSetting(env, protocolKey(machine));
+  }
+  /* 档案成员存的是「机器::协议类」身份，按机器筛的档案存的是机器名。机器一改名，
+     旧名就对不上了，这里把两处旧机器名一起改掉，省得改名之后订阅悄悄变空。 */
+  const presetsRenamed = await renameMachineInPresets(env, machine, to);
   const moved = await nodesOf(record, await loadAllowedProtocols(env, record.machine), await loadDisabledGlobal(env));
   return json({ ok: true, machine: to, renamed: true, from: machine, nodes: moved.length, presets_renamed: presetsRenamed, was_former_of: wasFormerOf, manual: Boolean(record.manual), manual_nodes: (record.manual_nodes || []).length, auto_nodes: (record.nodes || []).length });
 }
@@ -6997,6 +7027,14 @@ function subCacheKey(tag, format, order, records) {
      漏了就会在订阅缓存过期前一直吐旧顺序——面板改了、订阅没变，很难查。 */
   const parts = records.map((r) => [r.machine, r.updated_at, r.hash, r.manual ? 1 : 0, (r.auto_order || []).join("\u0004")].join("\u0001"));
   return [tag, format, order.join("\u0003"), parts.join("\u0002")].join("\u0000");
+}
+
+/* 排除清单的缓存签名：条数相同但换了一批节点时，只比数量会命中旧正文。 */
+async function disabledCacheRev(disabled) {
+  const list = disabled instanceof Set || Array.isArray(disabled) ? [...disabled] : [];
+  if (!list.length) return "";
+  list.sort();
+  return sha256Hex(list.join("\u0004"));
 }
 
 function subCacheGet(key) {
