@@ -5582,18 +5582,6 @@ async function putPreset(request, env, name) {
   const text = await request.text();
   let data;
   try { data = JSON.parse(text || "{}"); } catch { return json({ ok: false, error: "invalid json body" }, 400); }
-  const protos = (Array.isArray(data.protos) ? data.protos : String(data.protos || "").split(","))
-    .map((x) => String(x).trim().toLowerCase()).filter((x) => /^[a-z0-9-]{1,32}$/.test(x)).slice(0, 40);
-  const tunnelRaw = String(data.tunnel || "").toLowerCase();
-  const tunnel = ["fixed", "temp"].includes(tunnelRaw) ? tunnelRaw : "";
-  const machines = (Array.isArray(data.machines) ? data.machines : String(data.machines || "").split(","))
-    .map((x) => String(x).trim()).filter(Boolean).slice(0, 50);
-  /* 按条件收集时能用的来源限定：manual（手动粘的/机场导的）/ auto（脚本上报的） */
-  const sources = (Array.isArray(data.sources) ? data.sources : String(data.sources || "").split(","))
-    .map((x) => String(x).trim().toLowerCase()).filter((x) => x === "manual" || x === "auto").slice(0, 2);
-  const formatRaw = String(data.format || "").toLowerCase();
-  const format = ["clash", "proxies", "singbox", "base64"].includes(formatRaw) ? formatRaw : "";
-  const label = String(data.label || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 40) || name;
 
   const existing = await findPreset(env, name);
   /* 新建时撞上已有标识：直接 409，别把别人的档案悄悄覆盖掉 */
@@ -5602,12 +5590,34 @@ async function putPreset(request, env, name) {
     const count = (await env.DB.prepare("SELECT COUNT(*) AS n FROM presets").first());
     if (count && Number(count.n) >= PRESET_MAX) return json({ ok: false, error: `at most ${PRESET_MAX} presets` }, 400);
   }
+  /* PUT 更新已有档案时，请求体里没出现的字段沿用原值：
+     面板上「发独立 token / 换 token」只发 { rotate_token: true }，
+     以前会把 label / format / members 全部清空，档案订阅直接变成空的。 */
+  const pick = (key, fallback) => (data[key] !== undefined ? data[key] : fallback);
+  const protosInput = pick("protos", existing ? existing.protos : []);
+  const protos = (Array.isArray(protosInput) ? protosInput : String(protosInput || "").split(","))
+    .map((x) => String(x).trim().toLowerCase()).filter((x) => /^[a-z0-9-]{1,32}$/.test(x)).slice(0, 40);
+  const tunnelRaw = String(pick("tunnel", existing ? existing.tunnel : "") || "").toLowerCase();
+  const tunnel = ["fixed", "temp"].includes(tunnelRaw) ? tunnelRaw : "";
+  const machinesInput = pick("machines", existing ? existing.machines : []);
+  const machines = (Array.isArray(machinesInput) ? machinesInput : String(machinesInput || "").split(","))
+    .map((x) => String(x).trim()).filter(Boolean).slice(0, 50);
+  /* 按条件收集时能用的来源限定：manual（手动粘的/机场导的）/ auto（脚本上报的） */
+  const sourcesInput = pick("sources", existing ? existing.sources : []);
+  const sources = (Array.isArray(sourcesInput) ? sourcesInput : String(sourcesInput || "").split(","))
+    .map((x) => String(x).trim().toLowerCase()).filter((x) => x === "manual" || x === "auto").slice(0, 2);
+  const formatRaw = String(pick("format", existing ? existing.format : "") || "").toLowerCase();
+  const format = ["clash", "proxies", "singbox", "base64"].includes(formatRaw) ? formatRaw : "";
+  const label = String(pick("label", existing ? existing.label : "") || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 40) || name;
+
   const now = new Date().toISOString();
   const token = data.rotate_token === true || (!existing && data.own_token === true) ? presetToken() : (existing ? existing.token : "");
   const machinesKey = machines.join("");
-  const _skipsRaw = (Array.isArray(data.skips) ? data.skips : String(data.skips || "").split(""))
+  const skipsInput = pick("skips", existing ? existing.skips : []);
+  const membersInput = pick("members", existing ? existing.members : []);
+  const _skipsRaw = (Array.isArray(skipsInput) ? skipsInput : String(skipsInput || "").split(""))
     .map((x) => String(x).trim()).filter(Boolean);
-  const _membersRaw = (Array.isArray(data.members) ? data.members : String(data.members || "").split(""))
+  const _membersRaw = (Array.isArray(membersInput) ? membersInput : String(membersInput || "").split(""))
     .map((x) => String(x).trim()).filter(Boolean);
   /* 超长一律报错，不再静默丢弃：静默丢会让「保存成功」和「档案里没有」同时成立，
      用户完全看不出发生了什么。 */
@@ -5628,7 +5638,9 @@ async function putPreset(request, env, name) {
   /* members = 只认点名的那几条节点链接；rules = 按机器/协议/接入方式/来源筛，节点变了自动跟着变。
    * 显式传 rules 就按 rules 存，别因为 members 非空又退回 members。 */
   const modeRaw = String(data.mode || "").trim();
-  const modeKey = modeRaw === "rules" ? "rules" : (modeRaw === "members" || membersKey ? "members" : (existing ? existing.mode : ""));
+  const modeKey = modeRaw === "rules" ? "rules"
+    : modeRaw === "members" ? "members"
+    : (data.members !== undefined && membersKey ? "members" : (existing ? existing.mode : (membersKey ? "members" : "")));
   /* 分流规则来源：目前只有 inherit（跟随全局「分流规则」卡片那一份） */
   const clashModeRaw = data.clashMode !== undefined ? data.clashMode : data.clash_mode;
   const clashMode = String(clashModeRaw === undefined || clashModeRaw === null ? "" : clashModeRaw).trim().toLowerCase()
@@ -7136,6 +7148,11 @@ function clashProxyLines(entries) {
     } else if (p.kind === "hy2") {
       lines.push(`    password: ${yamlString(p.password)}`);
       if (p.sni) lines.push(`    sni: ${yamlString(p.sni)}`);
+      const hy2Obfs = String(p.obfs || "").toLowerCase();
+      if (hy2Obfs && hy2Obfs !== "none") {
+        lines.push(`    obfs: ${yamlString(hy2Obfs)}`);
+        lines.push(`    obfs-password: ${yamlString(p.obfsPassword || "")}`);
+      }
       lines.push("    alpn:"); lines.push("      - h3");
       if (p.insecure) lines.push("    skip-cert-verify: true");
     } else if (p.kind === "tuic") {
@@ -7143,8 +7160,8 @@ function clashProxyLines(entries) {
       lines.push(`    password: ${yamlString(p.password)}`);
       if (p.sni) lines.push(`    sni: ${yamlString(p.sni)}`);
       lines.push("    alpn:"); lines.push("      - h3");
-      lines.push("    congestion-controller: bbr");
-      lines.push("    udp-relay-mode: native");
+      lines.push(`    congestion-controller: ${p.congestion || "bbr"}`);
+      lines.push(`    udp-relay-mode: ${p.relay || "native"}`);
       if (p.insecure) lines.push("    skip-cert-verify: true");
     } else if (p.kind === "trojan") {
       lines.push(`    password: ${yamlString(p.password)}`);
@@ -7422,6 +7439,12 @@ function normalizeClashRules(input) {
     seen.add(group.name);
   }
   const rulesets = rawRulesets.map((item, i) => normalizeRuleset(item, i, seen));
+  const rulesetNames = new Set();
+  for (const item of rulesets) {
+    if (!item.name) continue;
+    if (rulesetNames.has(item.name)) throw new Error(`duplicate ruleset name: ${item.name}`);
+    rulesetNames.add(item.name);
+  }
   return { groups, rulesets };
 }
 
@@ -7461,7 +7484,9 @@ async function resetClashRules(env) {
 }
 
 function clashProviders(rulesets) {
-  const used = new Set();
+  /* 显式指定的名字先占位，自动生成的名字不能和它们撞；否则 rule-providers
+     里会出现两个同名 key，mihomo 直接读不了。 */
+  const used = new Set(rulesets.map((item) => item.name).filter(Boolean));
   return rulesets.map((item) => ({ group: item.group, url: item.url, name: item.name || clashProviderName(item.url, used) }));
 }
 
@@ -7649,7 +7674,10 @@ function toSingbox(nodes) {
     } else if (p.kind === "anytls") {
       outbounds.push({ type: "anytls", tag, server: serverHost(p.server), server_port: p.port, password: p.password, tls });
     } else if (p.kind === "hy2") {
-      outbounds.push({ type: "hysteria2", tag, server: serverHost(p.server), server_port: p.port, password: p.password, tls });
+      const o = { type: "hysteria2", tag, server: serverHost(p.server), server_port: p.port, password: p.password, tls };
+      const obfs = String(p.obfs || "").toLowerCase();
+      if (obfs && obfs !== "none") o.obfs = { type: obfs, password: p.obfsPassword || "" };
+      outbounds.push(o);
     } else if (p.kind === "tuic") {
       outbounds.push({ type: "tuic", tag, server: serverHost(p.server), server_port: p.port, uuid: p.uuid, password: p.password, congestion_control: p.congestion || "bbr", udp_relay_mode: p.relay || "native", tls });
     } else if (p.kind === "trojan") {
