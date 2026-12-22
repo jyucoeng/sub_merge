@@ -4311,11 +4311,21 @@ async function handleRequest(request, env) {
      链路本地、CGNAT、广播组播一律拒（云环境里这些指向元数据服务）；
      跳转自己跟、最多 3 跳，每一跳重新过一遍上面两条；10 秒超时、512KB 上限。 */
   function isPrivateHostname(hostname) {
-    const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+    /* URL 会把 IPv4 末尾的点吃掉，但 localhost. / foo.internal. 这类域名会保留，
+       不剥掉就能绕过下面的后缀判断。 */
+    const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
     if (!h) return true;
     if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
     if (h === "::1" || h === "::") return true;
-    if (/^f[cd][0-9a-f]{2}:/.test(h) || h.startsWith("fe80:")) return true;
+    /* IPv6 要按数值判断网段：字符串前缀只认 fe80: 和四位 fc/fd，
+       会漏掉 fe80::/10 里的 fe90/febf，也漏掉组播 ff00::/8。 */
+    if (h.indexOf(":") !== -1) {
+      const head = h.split(":")[0];
+      const first = /^[0-9a-f]{1,4}$/.test(head) ? parseInt(head, 16) : 0;
+      if ((first & 0xfe00) === 0xfc00) return true;  /* fc00::/7 唯一本地 */
+      if ((first & 0xffc0) === 0xfe80) return true;  /* fe80::/10 链路本地 */
+      if ((first & 0xff00) === 0xff00) return true;  /* ff00::/8 组播 */
+    }
     const privateV4 = (a, b) => {
       if (a === 0 || a === 10 || a === 127) return true;
       if (a === 169 && b === 254) return true;
@@ -6013,7 +6023,7 @@ async function subNodesView(env) {
     total += entries.length;
     enabled += machines[machines.length - 1].enabled;
   }
-  machines.sort((a, b) => a.order - b.order || (a.machine < b.machine ? -1 : a.machine > b.machine ? 1 : 0));
+  machines.sort((a, b) => a.order - b.order || a.machine.localeCompare(b.machine));
   const protocols = [...counts.entries()].map(([kind, count]) => ({ kind, label: protocolLabel(kind), count })).sort((a, b) => b.count - a.count || (a.label < b.label ? -1 : 1));
   const classes = [...classCounts.entries()]
     .map(([cls, count]) => ({ cls, label: nodeClassLabel(cls), count }))
@@ -7086,6 +7096,12 @@ function uniqueNodeEntries(nodes, reserved) {
   return entries;
 }
 
+/* 解析出来的接入方式可能是 ws / websocket / WS，输出配置时统一认成 ws */
+function isWsTransport(parsed) {
+  const network = String((parsed && parsed.network) || "").toLowerCase();
+  return network === "ws" || network === "websocket";
+}
+
 function clashProxyLines(entries) {
   const lines = ["proxies:"];
   for (const entry of entries) {
@@ -7100,7 +7116,7 @@ function clashProxyLines(entries) {
       if (p.flow) lines.push(`    flow: ${yamlString(p.flow)}`);
       lines.push(`    tls: ${p.tls ? "true" : "false"}`);
       if (p.sni) lines.push(`    servername: ${yamlString(p.sni)}`);
-      if (p.network === "ws") {
+      if (isWsTransport(p)) {
         lines.push("    network: ws");
         lines.push("    ws-opts:");
         lines.push(`      path: ${yamlString(p.path || "/")}`);
@@ -7134,6 +7150,12 @@ function clashProxyLines(entries) {
       lines.push(`    password: ${yamlString(p.password)}`);
       if (p.sni) lines.push(`    sni: ${yamlString(p.sni)}`);
       if (p.insecure) lines.push("    skip-cert-verify: true");
+      if (isWsTransport(p)) {
+        lines.push("    network: ws");
+        lines.push("    ws-opts:");
+        lines.push(`      path: ${yamlString(p.path || "/")}`);
+        if (p.host) { lines.push("      headers:"); lines.push(`        Host: ${yamlString(p.host)}`); }
+      }
     } else if (p.kind === "ss") {
       lines.push(`    cipher: ${yamlString(p.method)}`);
       lines.push(`    password: ${yamlString(p.password)}`);
@@ -7146,7 +7168,7 @@ function clashProxyLines(entries) {
       lines.push(`    cipher: ${yamlString(p.cipher || "auto")}`);
       lines.push(`    tls: ${p.tls ? "true" : "false"}`);
       if (p.sni) lines.push(`    servername: ${yamlString(p.sni)}`);
-      if (p.network === "ws") {
+      if (isWsTransport(p)) {
         lines.push("    network: ws");
         lines.push("    ws-opts:");
         lines.push(`      path: ${yamlString(p.path || "/")}`);
@@ -7619,7 +7641,7 @@ function toSingbox(nodes) {
       const o = { type: "vless", tag, server: serverHost(p.server), server_port: p.port, uuid: p.uuid };
       if (p.flow) o.flow = p.flow;
       if (p.tls) o.tls = tls;
-      if (p.network === "ws") {
+      if (isWsTransport(p)) {
         o.transport = { type: "ws", path: p.path || "/" };
         if (p.host) o.transport.headers = { Host: p.host };
       }
@@ -7631,7 +7653,12 @@ function toSingbox(nodes) {
     } else if (p.kind === "tuic") {
       outbounds.push({ type: "tuic", tag, server: serverHost(p.server), server_port: p.port, uuid: p.uuid, password: p.password, congestion_control: p.congestion || "bbr", udp_relay_mode: p.relay || "native", tls });
     } else if (p.kind === "trojan") {
-      outbounds.push({ type: "trojan", tag, server: serverHost(p.server), server_port: p.port, password: p.password, tls });
+      const o = { type: "trojan", tag, server: serverHost(p.server), server_port: p.port, password: p.password, tls };
+      if (isWsTransport(p)) {
+        o.transport = { type: "ws", path: p.path || "/" };
+        if (p.host) o.transport.headers = { Host: p.host };
+      }
+      outbounds.push(o);
     } else if (p.kind === "ss") {
       outbounds.push({ type: "shadowsocks", tag, server: serverHost(p.server), server_port: p.port, method: p.method, password: p.password });
     } else if (p.kind === "socks5") {
@@ -7642,7 +7669,7 @@ function toSingbox(nodes) {
     } else if (p.kind === "vmess") {
       const o = { type: "vmess", tag, server: serverHost(p.server), server_port: p.port, uuid: p.uuid, security: p.cipher || "auto", alter_id: p.alterId || 0 };
       if (p.tls) o.tls = tls;
-      if (p.network === "ws") {
+      if (isWsTransport(p)) {
         o.transport = { type: "ws", path: p.path || "/" };
         if (p.host) o.transport.headers = { Host: p.host };
       }

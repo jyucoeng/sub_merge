@@ -131,6 +131,9 @@ class MockStatement {
     if (/^SELECT machine, source FROM reports$/i.test(this.sql)) {
       return { results: [...this.db.reports.values()].map((row) => ({ machine: row.machine, source: row.source })), success: true, meta: { changes: 0 } };
     }
+    if (/^SELECT \* FROM reports$/i.test(this.sql)) {
+      return { results: [...this.db.reports.values()], success: true, meta: { changes: 0 } };
+    }
     if (/^SELECT machine, content, hash, bytes, updated_at, nodes_json FROM machines$/i.test(this.sql)) {
       return { results: [...this.db.machines.values()], success: true, meta: { changes: 0 } };
     }
@@ -958,6 +961,33 @@ test("subscription formats adapt from query and user-agent", async () => {
   assert.match(await res.text(), /^rule-providers:$/m);
   res = await call(env, "GET", `/sub/fmt/${TOKEN}`, null, { "user-agent": "sing-box/1.13" });
   assert.equal(JSON.parse(await res.text()).outbounds.length, 4);
+});
+
+test("trojan websocket nodes keep their transport in clash and sing-box output", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const ws = "trojan://pw@edge.example.com:8443?security=tls&type=ws&host=tunnel.example.com&path=%2Ftr&sni=tunnel.example.com#trojan-ws";
+  const websocket = "trojan://pw@edge2.example.com:8443?security=tls&type=websocket&host=tunnel2.example.com&path=%2Ftr2&sni=tunnel2.example.com#trojan-websocket";
+  const put = await call(env, "PUT", "/api/v1/nodes/trojan-ws", JSON.stringify({ nodes: [{ link: ws }, { link: websocket }] }), auth);
+  assert.equal(put.status, 200, await put.text());
+
+  const fragment = await (await call(env, "GET", `/sub/trojan-ws/${TOKEN}?format=proxies`)).text();
+  assert.ok(fragment.includes('path: "/tr"'));
+  assert.ok(fragment.includes('Host: "tunnel.example.com"'));
+  assert.ok(fragment.includes('path: "/tr2"'));
+  assert.ok(fragment.includes('Host: "tunnel2.example.com"'));
+  assert.equal((fragment.match(/network: ws/g) || []).length, 2, "两条 trojan 都要带 ws 传输");
+  assert.ok(fragment.indexOf("network: ws") > fragment.indexOf("type: trojan"));
+
+  const full = await (await call(env, "GET", `/sub/trojan-ws/${TOKEN}?format=clash`)).text();
+  assert.ok(full.includes("network: ws"), "完整 clash 配置也带 ws");
+  assert.ok(full.includes('path: "/tr"'));
+
+  const singbox = JSON.parse(await (await call(env, "GET", `/sub/trojan-ws/${TOKEN}?format=singbox`)).text());
+  const out = singbox.outbounds.find((item) => item.tag === "trojan-ws");
+  assert.deepEqual(out.transport, { type: "ws", path: "/tr", headers: { Host: "tunnel.example.com" } });
+  const out2 = singbox.outbounds.find((item) => item.tag === "trojan-websocket");
+  assert.deepEqual(out2.transport, { type: "ws", path: "/tr2", headers: { Host: "tunnel2.example.com" } });
 });
 
 test("manual nodes sit next to reported nodes and reports never touch them", async () => {
@@ -1900,7 +1930,7 @@ test("admin export?format=sql gives SQL that actually runs", async () => {
   // MockD1 没有 exec，跑不了多语句回放；这里退一步做结构校验：
   // 每行 INSERT 必须以分号结束、列数与值数一致，别把整份 SQL 写坏
   const inserts = sql.split("\n").filter((line) => line.startsWith("INSERT OR REPLACE INTO "));
-  assert.equal(inserts.length, 2 + 0, "两台机器各一行 INSERT（settings 为空时不写）");
+  assert.equal(inserts.length, 2 + 2, "两台机器 + 两条上报记录各一行 INSERT（settings 为空时不写）");
   for (const line of inserts) {
     assert.ok(line.endsWith(");"), "每条 INSERT 都要以分号收尾：" + line.slice(0, 60));
     const cols = (line.match(/^INSERT OR REPLACE INTO \w+ \(([^)]*)\) VALUES/) || [])[1];
@@ -2230,6 +2260,25 @@ test("machines sharing a rank stay grouped instead of interleaving their nodes",
   });
   assert.deepEqual(names, ["东京A-vless", "东京A-hy2", "东京B-vless", "东京B-hy2"],
     "同一 rank 的两台机器必须各自成组，不能按节点下标交错；组内顺序照手动节点的 order");
+});
+
+test("sub/nodes lists machines in the same order as the subscription", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const link = (host, name) => `vless://11111111-1111-4111-8111-111111111111@${host}:443?security=tls&sni=${host}#${name}`;
+  // 两台识别成同一地区的机器 rank 相同，最终顺序由机器名比较决定
+  await call(env, "PUT", "/api/v1/nodes/a-jp", JSON.stringify({ nodes: [{ link: link("a.example.com", "a-jp-n") }] }), auth);
+  await call(env, "PUT", "/api/v1/nodes/B-jp", JSON.stringify({ nodes: [{ link: link("b.example.com", "B-jp-n") }] }), auth);
+
+  const list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(view.machines.map((m) => m.machine), list.machines.map((m) => m.machine),
+    "订阅中的节点卡片要按机器列表的顺序排");
+
+  const sub = unb64(await (await call(env, "GET", `/sub/all/${TOKEN}`)).text());
+  const names = sub.split("\n").filter(Boolean).map((line) => decodeURIComponent(line.split("#")[1] || ""));
+  assert.deepEqual(names, list.machines.map((m) => m.machine + "-n"),
+    "订阅里的机器顺序要和其他接口一致");
 });
 
 test("shadowsocks links work in both the old base64 form and the SIP002 form", async () => {
@@ -3174,6 +3223,36 @@ test("sub/fetch refuses IPv4-mapped IPv6 private hosts before fetching", async (
       assert.equal(res.status, 400, url);
     }
     assert.deepEqual(called, [], "私网地址不该真的发出请求");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("sub/fetch refuses trailing-dot hostnames and other private IPv6 ranges", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const node = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-A";
+  const realFetch = globalThis.fetch;
+  const called = [];
+  globalThis.fetch = async (url) => {
+    called.push(String(url));
+    return new Response(node, { status: 200 });
+  };
+  try {
+    for (const url of [
+      "http://localhost./sub",
+      "http://metadata.google.internal./latest/meta-data/",
+      "http://router.local./sub",
+      "http://[fc00::1]/sub",
+      "http://[fd00::1]/sub",
+      "http://[fe90::1]/sub",
+      "http://[febf::1]/sub",
+      "http://[ff02::1]/sub",
+    ]) {
+      const res = await call(env, "POST", "/api/v1/sub/fetch", JSON.stringify({ url }), auth);
+      assert.equal(res.status, 400, url);
+    }
+    assert.deepEqual(called, [], "本地/私网地址不该真的发出请求");
   } finally {
     globalThis.fetch = realFetch;
   }
