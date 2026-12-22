@@ -3274,3 +3274,112 @@ test("a rules preset can keep only manual or only auto nodes by source", async (
   assert.deepEqual(await names(`/sub/p/src-manual/${TOKEN}`), ["香港-manual"]);
   assert.deepEqual(await names(`/sub/p/src-auto/${TOKEN}`), ["东京-auto"]);
 });
+
+test("rotating a preset token or editing one field keeps the rest of the preset", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const hy2 = "hysteria2://pw@jp.example.io:443?sni=a.example.com#东京-hy2";
+  await call(env, "PUT", "/api/v1/nodes/mach-a", JSON.stringify({ nodes: [{ link: hy2 }] }), jsonAuth);
+
+  const created = await (await call(env, "PUT", "/api/v1/presets/phone", JSON.stringify({
+    label: "手机专用",
+    format: "clash",
+    protos: ["hy2"],
+    tunnel: "temp",
+    machines: ["mach-a"],
+    sources: ["auto"],
+    mode: "members",
+    members: ["mach-a::hy2"],
+    skips: ["vless://skipped.example:443"],
+  }), jsonAuth)).json();
+  assert.equal(created.preset.label, "手机专用");
+
+  const rotated = await (await call(env, "PUT", "/api/v1/presets/phone", JSON.stringify({ rotate_token: true }), jsonAuth)).json();
+  const p = rotated.preset;
+  assert.match(p.token, /^[a-f0-9]{36}$/);
+  assert.equal(p.label, "手机专用", "换 token 不能把显示名清掉");
+  assert.equal(p.format, "clash", "换 token 不能把输出格式清掉");
+  assert.deepEqual(p.protos, ["hy2"]);
+  assert.equal(p.tunnel, "temp");
+  assert.deepEqual(p.machines, ["mach-a"]);
+  assert.deepEqual(p.sources, ["auto"]);
+  assert.equal(p.mode, "members");
+  assert.deepEqual(p.members, ["mach-a::hy2"], "换 token 不能把档案成员清掉");
+  assert.deepEqual(p.skips, ["vless://skipped.example:443"]);
+
+  const own = p.token;
+  assert.equal((await call(env, "GET", `/sub/p/phone/${TOKEN}`)).status, 401, "换独立 token 后主 token 不能再进");
+  const sub = await call(env, "GET", `/sub/p/phone/${own}`);
+  assert.equal(sub.status, 200);
+  const body = await sub.text();
+  assert.ok(body.includes("proxies:"), "换 token 后仍然按原来的格式输出");
+  assert.ok(body.includes("东京-hy2"), "换 token 后订阅内容不能变空");
+
+  const renamed = await (await call(env, "PUT", "/api/v1/presets/phone", JSON.stringify({ label: "手机专用2" }), jsonAuth)).json();
+  assert.equal(renamed.preset.label, "手机专用2");
+  assert.deepEqual(renamed.preset.members, ["mach-a::hy2"], "只改一个字段不能把别的字段清空");
+  assert.equal(renamed.preset.format, "clash");
+  assert.equal(renamed.preset.token, own, "没要求换 token 就保持不变");
+});
+
+test("hysteria2 obfs and tuic congestion settings reach clash and sing-box output", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const obfsHy2 = "hysteria2://pw@jp.example.io:443?sni=a.example.com&obfs=salamander&obfs-password=s3cr3t#hy2-obfs";
+  const plainHy2 = "hysteria2://pw@sg.example.io:443?sni=b.example.com&obfs=none#hy2-plain";
+  const tuic = "tuic://uuid:pw@de.example.io:443?sni=c.example.com&congestion_control=cubic&udp_relay_mode=quic#tuic-custom";
+  const put = await call(env, "PUT", "/api/v1/nodes/transports", JSON.stringify({ nodes: [{ link: obfsHy2 }, { link: plainHy2 }, { link: tuic }] }), auth);
+  assert.equal(put.status, 200, await put.text());
+
+  const clash = await (await call(env, "GET", `/sub/transports/${TOKEN}?format=proxies`)).text();
+  assert.ok(clash.includes('obfs: "salamander"'), clash);
+  assert.ok(clash.includes('obfs-password: "s3cr3t"'), clash);
+  assert.ok(!clash.includes('obfs: "none"'), "obfs=none 不是真混淆，不能写进配置");
+  assert.ok(clash.includes("congestion-controller: cubic"), clash);
+  assert.ok(clash.includes("udp-relay-mode: quic"), clash);
+
+  const singbox = JSON.parse(await (await call(env, "GET", `/sub/transports/${TOKEN}?format=singbox`)).text());
+  const obfsOut = singbox.outbounds.find((item) => item.tag === "hy2-obfs");
+  assert.deepEqual(obfsOut.obfs, { type: "salamander", password: "s3cr3t" });
+  const plainOut = singbox.outbounds.find((item) => item.tag === "hy2-plain");
+  assert.equal(plainOut.obfs, undefined);
+  const tuicOut = singbox.outbounds.find((item) => item.tag === "tuic-custom");
+  assert.equal(tuicOut.congestion_control, "cubic");
+  assert.equal(tuicOut.udp_relay_mode, "quic");
+});
+
+test("rule-provider names stay unique when an explicit name collides with a generated one", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  await call(env, "POST", "/api/v1/report/box", b64("vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-HK-01"), auth);
+  const custom = {
+    groups: [
+      { name: "🚀 节点选择", type: "select", members: ["DIRECT"] },
+      { name: "🐟 漏网之鱼", type: "select", members: ["🚀 节点选择", "DIRECT"] },
+    ],
+    rulesets: [
+      { name: "BanAD", group: "🚀 节点选择", url: "https://example.com/other.list" },
+      { group: "🐟 漏网之鱼", url: "https://example.com/BanAD.list" },
+    ],
+  };
+  let res = await call(env, "PUT", "/api/v1/clash/rules", JSON.stringify(custom), auth);
+  assert.equal(res.status, 200, await res.text());
+  const yaml = await (await call(env, "GET", `/sub/all/${TOKEN}?format=clash`)).text();
+  const providers = [...yaml.matchAll(/^  "([^"]+)":$/gm)].map((m) => m[1]);
+  assert.equal(new Set(providers).size, providers.length, "rule-providers 不能有同名 key");
+  assert.ok(providers.includes("BanAD"));
+  assert.ok(providers.includes("BanAD-2"), "自动生成的名字要避开显式占用的名字");
+  assert.ok(yaml.includes("RULE-SET,BanAD,🚀 节点选择"));
+  assert.ok(yaml.includes("RULE-SET,BanAD-2,🐟 漏网之鱼"));
+
+  res = await call(env, "PUT", "/api/v1/clash/rules", JSON.stringify({
+    groups: [{ name: "a", type: "select", filter: ".*" }],
+    rulesets: [
+      { name: "dup", group: "a", url: "https://example.com/a.list" },
+      { name: "dup", group: "a", url: "https://example.com/b.list" },
+    ],
+  }), auth);
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /duplicate ruleset name/);
+});
