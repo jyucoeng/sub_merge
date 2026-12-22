@@ -3530,3 +3530,127 @@ test("a machine named order can still be deleted as a single machine", async () 
   const order = await (await call(env, "GET", "/api/v1/machines/order", null, { authorization: `Bearer ${TOKEN}` })).json();
   assert.deepEqual(order.machine_order, [], "排序设置里也要摘掉被删的机器");
 });
+
+test("bulk delete rejects a non-array machines field instead of deleting characters", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const link = "vless://11111111-1111-4111-8111-111111111111@1.1.1.1:443?security=tls#n";
+  for (const name of ["a", "b"]) {
+    const res = await call(env, "PUT", `/api/v1/nodes/${name}`, JSON.stringify({ nodes: [{ link }] }), auth);
+    assert.equal(res.status, 200, await res.text());
+  }
+  for (const bad of ["ab", 123, { a: 1 }, null, undefined]) {
+    const res = await call(env, "POST", "/api/v1/machines/bulk-delete", JSON.stringify({ machines: bad }), auth);
+    assert.equal(res.status, 400, String(bad));
+    assert.match((await res.json()).error, /must be an array/);
+  }
+  const list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  assert.deepEqual(list.machines.map((m) => m.machine).sort(), ["a", "b"], "坏请求不能删掉单字符机器");
+});
+
+test("members and skips presets match legacy full links with #names", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const hk = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-A";
+  const jp = "hysteria2://pw@jp.example.io:443?sni=a.example.com#东京-B";
+  await call(env, "PUT", "/api/v1/nodes/mix", JSON.stringify({ nodes: [{ link: hk }, { link: jp }] }), auth);
+
+  let res = await call(env, "PUT", "/api/v1/presets/full-member", JSON.stringify({ mode: "members", members: [hk] }), auth);
+  assert.equal(res.status, 200, await res.text());
+  let sub = await call(env, "GET", `/sub/p/full-member/${TOKEN}`);
+  assert.equal(sub.status, 200);
+  assert.equal(sub.headers.get("x-nodes"), "1");
+  let text = unb64(await sub.text());
+  assert.ok(text.includes("hk.example.com"), "成员里的整条链接（带 #名字）也要能命中");
+  assert.ok(!text.includes("jp.example.io"));
+
+  res = await call(env, "PUT", "/api/v1/presets/full-skip", JSON.stringify({ mode: "rules", skips: [jp] }), auth);
+  assert.equal(res.status, 200, await res.text());
+  sub = await call(env, "GET", `/sub/p/full-skip/${TOKEN}`);
+  assert.equal(sub.headers.get("x-nodes"), "1");
+  text = unb64(await sub.text());
+  assert.ok(text.includes("hk.example.com"));
+  assert.ok(!text.includes("jp.example.io"), "排除清单里的整条链接（带 #名字）也要能命中");
+
+  res = await call(env, "POST", "/api/v1/presets/full-skip/toggle", JSON.stringify({ id: jp, on: true }), auth);
+  assert.equal(res.status, 200, await res.text());
+  sub = await call(env, "GET", `/sub/p/full-skip/${TOKEN}`);
+  assert.equal(sub.headers.get("x-nodes"), "2", "把带 #名字的旧排除项重新放回也要生效");
+});
+
+test("deleting one machine keeps a node disabled on machines that still share it", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const link = "vless://11111111-1111-4111-8111-111111111111@shared.example.com:443?security=tls#共享";
+  for (const name of ["dup-a", "dup-b", "dup-c"]) {
+    const res = await call(env, "PUT", `/api/v1/nodes/${name}`, JSON.stringify({ nodes: [{ link }] }), auth);
+    assert.equal(res.status, 200, await res.text());
+  }
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const id = view.machines[0].nodes[0].id;
+  await call(env, "PUT", "/api/v1/sub/disabled", JSON.stringify({ disabled: [id] }), auth);
+  assert.equal((await call(env, "GET", `/sub/all/${TOKEN}`)).headers.get("x-nodes"), "0");
+
+  let res = await call(env, "DELETE", "/api/v1/machines/dup-a", null, { authorization: `Bearer ${TOKEN}` });
+  assert.equal(res.status, 200, await res.text());
+  let after = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(after.disabled, [id], "单台删除不能把剩余机器上同节点的排除状态清掉");
+  assert.ok(after.machines.every((m) => m.nodes.every((n) => n.in_sub === false)));
+  assert.equal((await call(env, "GET", `/sub/all/${TOKEN}`)).headers.get("x-nodes"), "0");
+
+  res = await call(env, "POST", "/api/v1/machines/bulk-delete", JSON.stringify({ machines: ["dup-b"] }), auth);
+  assert.equal(res.status, 200, await res.text());
+  after = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(after.disabled, [id], "批量删除也要保留剩余机器上同节点的排除状态");
+  assert.equal((await call(env, "GET", `/sub/all/${TOKEN}`)).headers.get("x-nodes"), "0");
+
+  res = await call(env, "DELETE", "/api/v1/machines/dup-c", null, { authorization: `Bearer ${TOKEN}` });
+  assert.equal(res.status, 200, await res.text());
+  after = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(after.disabled, [], "最后一台带这个节点的机器删掉后，排除项才清掉");
+});
+
+test("null JSON bodies return 400 instead of 500", async () => {
+  const env = makeEnv({ ADMIN_PASSWORD: "pass" });
+  const auth = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+  const cases = [
+    ["POST", "/api/v1/auth/login", { "content-type": "application/json" }],
+    ["PUT", "/api/v1/presets/p1", auth],
+    ["POST", "/api/v1/links", auth],
+    ["POST", "/api/v1/presets/p1/toggle", auth],
+  ];
+  for (const [method, path, headers] of cases) {
+    const res = await call(env, method, path, "null", headers);
+    assert.equal(res.status, 400, `${method} ${path}`);
+    assert.equal((await res.json()).ok, false);
+  }
+});
+
+test("invalid link ports are rejected instead of silently defaulting", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const vmessBad = "vmess://" + b64(JSON.stringify({ v: "2", ps: "bad", add: "a.example.com", port: "99999", id: "11111111-1111-4111-8111-111111111111" }));
+  const fallbackBad = "vless://11111111-1111-4111-8111-111111111111@example.com:abc?security=tls#bad";
+  for (const [name, link] of [["bad-vmess", vmessBad], ["bad-port", fallbackBad]]) {
+    const res = await call(env, "PUT", `/api/v1/nodes/${name}`, JSON.stringify({ nodes: [{ link }] }), auth);
+    assert.equal(res.status, 400, name);
+  }
+  const good = "vmess://" + b64(JSON.stringify({ v: "2", ps: "good", add: "a.example.com", port: "443", id: "11111111-1111-4111-8111-111111111111" }));
+  const ok = await call(env, "PUT", "/api/v1/nodes/good-vmess", JSON.stringify({ nodes: [{ link: good }] }), auth);
+  assert.equal(ok.status, 200, await ok.text());
+});
+
+test("reports cannot create new machines whose names end with a status tag", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const link = "vless://11111111-1111-4111-8111-111111111111@a.example.com:443#n";
+  for (const bad of ["机房手动", "机房上报", "机房自动"]) {
+    const res = await call(env, "POST", `/api/v1/report/${encodeURIComponent(bad)}`, b64(link), auth);
+    assert.equal(res.status, 400, bad);
+    assert.match((await res.json()).error, /must not end with/);
+  }
+  const list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  assert.equal(list.machines.length, 0);
+  const ok = await call(env, "POST", `/api/v1/report/${encodeURIComponent("机房")}`, b64(link), auth);
+  assert.equal(ok.status, 200, await ok.text());
+});
