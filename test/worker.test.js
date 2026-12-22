@@ -315,6 +315,12 @@ function makeEnv(extra = {}) {
   return { DB: makeDb(), TOKEN, ...extra };
 }
 
+/* 模拟老版本按机器存的 settings 行（例如 disabled:<机器>） */
+function seedSetting(env, key, value) {
+  if (sqlite) env.DB.sqlite.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").run(key, value);
+  else env.DB.settings.set(key, value);
+}
+
 function call(env, method, path, body, headers = {}) {
   return worker.fetch(
     new Request(`https://sub.example.workers.dev${path}`, {
@@ -3382,4 +3388,145 @@ test("rule-provider names stay unique when an explicit name collides with a gene
   }), auth);
   assert.equal(res.status, 400);
   assert.match((await res.json()).error, /duplicate ruleset name/);
+});
+
+test("saving the disabled list replaces legacy per-machine disabled keys instead of merging them back", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-A";
+  await call(env, "PUT", "/api/v1/nodes/m1", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const id = view.machines[0].nodes[0].id;
+
+  // 老库的按机器排除键，loadDisabledGlobal 会把它并进来
+  seedSetting(env, "disabled:m1", JSON.stringify([id]));
+
+  // 全站清单清空：旧的按机器键不能把节点又排除回去
+  const clear = await call(env, "PUT", "/api/v1/sub/disabled", JSON.stringify({ disabled: [] }), jsonAuth);
+  assert.equal(clear.status, 200);
+  const cleared = await clear.json();
+  assert.deepEqual(cleared.disabled, []);
+  assert.equal(cleared.stats.enabled, 1, "清空后节点应该重新回到订阅");
+  const after = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(after.disabled, []);
+  assert.ok(unb64(await (await call(env, "GET", `/sub/m1/${TOKEN}`)).text()).includes("hk.example.com"));
+
+  // 再放一条老键，走单机排除接口清空；响应和后续订阅都要一致
+  seedSetting(env, "disabled:m1", JSON.stringify([id]));
+  const restore = await call(env, "PUT", "/api/v1/nodes/m1/disabled", JSON.stringify({ disabled: [] }), jsonAuth);
+  assert.equal(restore.status, 200);
+  const restored = await restore.json();
+  assert.equal(restored.nodes, 1);
+  assert.equal(restored.all_nodes[0].enabled, true);
+  assert.ok(unb64(await (await call(env, "GET", `/sub/m1/${TOKEN}`)).text()).includes("hk.example.com"));
+  assert.deepEqual((await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json()).disabled, []);
+});
+
+test("shadowsocks SIP002 base64url userinfo and unpadded old-form links decode", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const urlSafe = "ss://" + Buffer.from("aes-256-gcm:~~~").toString("base64url") + "@1.2.3.4:8388#ss-urlsafe";
+  const oldNoPad = "ss://" + Buffer.from("aes-256-gcm:secret@1.2.3.4:8388").toString("base64").replace(/=+$/, "") + "#ss-nopad";
+  const put = await call(env, "PUT", "/api/v1/nodes/ss-b64", JSON.stringify({ nodes: [{ link: urlSafe }, { link: oldNoPad }] }), auth);
+  const putText = await put.text();
+  assert.equal(put.status, 200, putText);
+  const body = JSON.parse(putText);
+  assert.deepEqual(body.manual_nodes.map((n) => n.protocol), ["ss", "ss"]);
+  assert.deepEqual(body.manual_nodes.map((n) => n.name).sort(), ["ss-nopad", "ss-urlsafe"]);
+  const clash = await (await call(env, "GET", `/sub/ss-b64/${TOKEN}?format=proxies`)).text();
+  assert.equal((clash.match(/type: ss/g) || []).length, 2);
+});
+
+test("ws nodes whose Host/SNI is a trycloudflare or cfargotunnel domain count as argo tunnels", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const temp = "vless://11111111-1111-4111-8111-111111111111@1.2.3.8:8443?encryption=none&security=tls&type=ws&host=old-words-1111.trycloudflare.com&path=%2F11111111-vl&sni=old-words-1111.trycloudflare.com#东-vless";
+  const fixed = "vless://11111111-1111-4111-8111-111111111111@1.2.3.9:8443?encryption=none&security=tls&type=ws&host=tunnel.example.com.cfargotunnel.com&path=%2F11111111-vl&sni=tunnel.example.com.cfargotunnel.com#西-vless";
+  const put = await call(env, "PUT", "/api/v1/nodes/argo-host", JSON.stringify({ nodes: [{ link: temp }, { link: fixed }] }), auth);
+  assert.equal(put.status, 200, await put.text());
+
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const nodes = view.machines[0].nodes;
+  assert.deepEqual(nodes.map((n) => n.cls), ["vless-argo", "vless-argo"], "Host/SNI 是隧道域名就要认成 argo");
+  assert.deepEqual(nodes.map((n) => n.cls_label), ["VLESS·Argo", "VLESS·Argo"]);
+  assert.deepEqual(nodes.map((n) => n.tunnel), ["temp", "fixed"]);
+  assert.deepEqual(view.stats.tunnels.map((t) => [t.kind, t.count]), [["fixed", 1], ["temp", 1]]);
+
+  const tempSub = await call(env, "GET", `/sub/argo-host/${TOKEN}?tunnel=temp`);
+  assert.equal(tempSub.headers.get("x-nodes"), "1");
+  assert.ok(unb64(await tempSub.text()).includes("old-words-1111.trycloudflare.com"));
+  const fixedSub = await call(env, "GET", `/sub/argo-host/${TOKEN}?tunnel=fixed`);
+  assert.equal(fixedSub.headers.get("x-nodes"), "1");
+  assert.ok(unb64(await fixedSub.text()).includes("cfargotunnel.com"));
+});
+
+test("trojan reality links keep their reality settings in clash and sing-box output", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const link = "trojan://pw@example.com:443?security=reality&sni=www.microsoft.com&pbk=abc&sid=01&fp=firefox&type=tcp#trojan-reality";
+  const put = await call(env, "PUT", "/api/v1/nodes/trojan-r", JSON.stringify({ nodes: [{ link }] }), auth);
+  assert.equal(put.status, 200, await put.text());
+
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.equal(view.machines[0].nodes[0].cls, "trojan-reality");
+  assert.equal(view.machines[0].nodes[0].cls_label, "Trojan·Reality");
+
+  const clash = await (await call(env, "GET", `/sub/trojan-r/${TOKEN}?format=proxies`)).text();
+  assert.ok(clash.includes("reality-opts:"));
+  assert.ok(clash.includes('public-key: "abc"'));
+  assert.ok(clash.includes('short-id: "01"'));
+  assert.ok(clash.includes('client-fingerprint: "firefox"'));
+
+  const sb = JSON.parse(await (await call(env, "GET", `/sub/trojan-r/${TOKEN}?format=singbox`)).text());
+  const out = sb.outbounds.find((item) => item.tag === "trojan-reality");
+  assert.deepEqual(out.tls.utls, { enabled: true, fingerprint: "firefox" });
+  assert.deepEqual(out.tls.reality, { enabled: true, public_key: "abc", short_id: "01" });
+});
+
+test("cached subscription responses keep the same filter headers as the first response", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const link = "vless://11111111-1111-4111-8111-111111111111@1.2.3.8:8443?encryption=none&security=tls&type=ws&host=a.trycloudflare.com&path=%2F11111111-vl&sni=a.trycloudflare.com#argo-temp";
+  await call(env, "PUT", "/api/v1/nodes/mach-h", JSON.stringify({ nodes: [{ link }] }), auth);
+  await call(env, "PUT", "/api/v1/presets/rules-h", JSON.stringify({ mode: "rules", protos: ["vless-argo"], tunnel: "temp" }), auth);
+  await call(env, "PUT", "/api/v1/presets/members-h", JSON.stringify({ mode: "members", members: ["mach-h::vless-argo"] }), auth);
+
+  const paths = [
+    `/sub/mach-h/${TOKEN}?proto=vless-argo&tunnel=temp`,
+    `/sub/all/${TOKEN}?proto=vless-argo&tunnel=temp`,
+    `/sub/p/rules-h/${TOKEN}`,
+    `/sub/p/members-h/${TOKEN}`,
+  ];
+  for (const path of paths) {
+    const first = await call(env, "GET", path);
+    assert.equal(first.headers.get("x-sub-cache"), "miss", path);
+    const second = await call(env, "GET", path);
+    assert.equal(second.headers.get("x-sub-cache"), "hit", path);
+    if (path.includes("/sub/p/members-h/")) {
+      assert.equal(second.headers.get("x-mode"), "members", path);
+    } else if (path.includes("/sub/p/rules-h/")) {
+      assert.equal(second.headers.get("x-proto"), "vless-argo", path);
+      assert.equal(second.headers.get("x-tunnel"), "temp", path);
+    } else {
+      assert.equal(second.headers.get("x-proto"), "vless-argo", path);
+      assert.equal(second.headers.get("x-tunnel"), "temp", path);
+    }
+  }
+});
+
+test("a machine named order can still be deleted as a single machine", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const link = "vless://11111111-1111-4111-8111-111111111111@1.2.3.8:8443?security=tls#n";
+  await call(env, "PUT", "/api/v1/nodes/order", JSON.stringify({ nodes: [{ link }] }), auth);
+  await call(env, "PUT", "/api/v1/machines/order", JSON.stringify({ machines: ["order"] }), auth);
+  const del = await call(env, "DELETE", `/api/v1/machines/order?token=${encodeURIComponent(TOKEN)}`, null, { authorization: `Bearer ${TOKEN}` });
+  const delText = await del.text();
+  assert.equal(del.status, 200, delText);
+  assert.equal(JSON.parse(delText).deleted, "order");
+  const list = await (await call(env, "GET", "/api/v1/machines", null, { authorization: `Bearer ${TOKEN}` })).json();
+  assert.deepEqual((list.machines || []).map((m) => m.machine), []);
+  const order = await (await call(env, "GET", "/api/v1/machines/order", null, { authorization: `Bearer ${TOKEN}` })).json();
+  assert.deepEqual(order.machine_order, [], "排序设置里也要摘掉被删的机器");
 });

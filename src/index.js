@@ -4481,6 +4481,8 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
     if (request.method === "GET") return json({ ok: true, machine_order: await getMachineOrder(env) });
+    /* 这台机器正好就叫 order 时，DELETE 依旧按单台删，别被排序接口吃掉 */
+    if (request.method === "DELETE") return deleteMachine(env, "order");
     if (request.method !== "PUT") return methodNotAllowed("GET, PUT");
     return putMachineOrder(request, env);
   }
@@ -5145,6 +5147,7 @@ function nodeClassOf(node) {
   const path = String(parsed.path || "").toLowerCase();
   const host = String(parsed.host || "").toLowerCase();
   const server = String(parsed.server || "").toLowerCase();
+  const sni = String(parsed.sni || "").toLowerCase();
   const name = String((node && node.name) || parsed.name || "").toLowerCase();
   const network = String(parsed.network || "").toLowerCase();
   const ws = network === "ws" || network === "websocket" || path !== "" || host !== "";
@@ -5152,7 +5155,11 @@ function nodeClassOf(node) {
     if (path.indexOf("-cdn") !== -1) return kind + "-cdn";
     if (path.indexOf("argo") !== -1 || name.indexOf("argo") !== -1) return kind + "-argo";
     if (path.indexOf("cdn") !== -1 || name.indexOf("cdn") !== -1) return kind + "-cdn";
-    if (/\.trycloudflare\.com$/.test(server) || /cfargotunnel/.test(server)) return kind + "-argo";
+    /* argoKind() 优先看 ws 的 Host/SNI 判断隧道域名，这里也要认；
+       只看 server 会漏掉 server 是源站 IP、Host 才是 *.trycloudflare.com 的节点。 */
+    const tunnelHost = host || sni;
+    if (/\.trycloudflare\.com$/.test(server) || /cfargotunnel/.test(server)
+      || /\.trycloudflare\.com$/.test(tunnelHost) || /cfargotunnel/.test(tunnelHost)) return kind + "-argo";
   }
   /* 普通节点按接入方式再分一层：vless-ws / vless-xhttp / trojan-ws / vmess-grpc …
      排序仍然看 rank(argo/cdn/reality/plain) + kind + order/name，与以前完全一致。 */
@@ -5228,6 +5235,9 @@ async function loadDisabledGlobal(env) {
 }
 
 async function saveDisabledGlobal(env, identities) {
+  /* 老库按机器存的 disabled:<机器> 会在 loadDisabledGlobal 里并回来；
+     写全局清单前先把它们迁走，否则清空/重设排除清单后旧条目又会被读回来。 */
+  await migrateDisabledKeys(env);
   const clean = [...new Set((identities || []).filter((item) => typeof item === "string" && item.length && item.length <= 1024))];
   if (!clean.length) {
     await dbEnv(env).prepare("DELETE FROM settings WHERE key = ?1").bind(DISABLED_GLOBAL_KEY).run();
@@ -5519,7 +5529,14 @@ async function getOne(env, machine, token, request) {
   const key = subCacheKey("one:" + machine + (rules ? ":" + rules.rev : "") + "|" + allowed.join(",") + "|" + await disabledCacheRev(disabled) + filterKey(filter), format, [], [record]);
   const hit = subCacheGet(key);
   if (hit) {
-    return cachedSubResponse(hit, { "x-machine": encodeURIComponent(machine), "x-updated-at": record.updated_at, "x-nodes": String(hit.nodes), "x-sub-cache": "hit" });
+    return cachedSubResponse(hit, {
+      "x-machine": encodeURIComponent(machine),
+      "x-updated-at": record.updated_at,
+      "x-nodes": String(hit.nodes),
+      ...(filter.protos.length ? { "x-proto": filter.protos.join(",") } : {}),
+      ...(filter.tunnel ? { "x-tunnel": filter.tunnel } : {}),
+      "x-sub-cache": "hit",
+    });
   }
   const nodes = (await nodesOf(record, allowed, disabled)).filter((node) => matchesFilter(node, filter));
   const rendered = subCachePut(key, { ...subBody(nodes, format, rules), nodes: nodes.length });
@@ -5829,7 +5846,14 @@ async function servePreset(env, name, token, request, opts) {
   const key = subCacheKey("preset:" + preset.name + ":" + rev + liveKey + (rules ? ":" + rules.rev : ""), format, order, records);
   const baseHeaders = { "x-preset": encodeURIComponent(preset.name), "x-machines": String(records.length), "x-storage": "d1" };
   const hit = subCacheGet(key);
-  if (hit) return cachedSubResponse(hit, { ...baseHeaders, "x-nodes": String(hit.nodes), "x-sub-cache": "hit" });
+  if (hit) return cachedSubResponse(hit, {
+    ...baseHeaders,
+    "x-nodes": String(hit.nodes),
+    ...(byMember ? { "x-mode": "members" } : {}),
+    ...(byMember || !filter.protos.length ? {} : { "x-proto": filter.protos.join(",") }),
+    ...(byMember || !filter.tunnel ? {} : { "x-tunnel": filter.tunnel }),
+    "x-sub-cache": "hit",
+  });
 
   const rank = new Map(order.map((m, i) => [m, i]));
   const items = [];
@@ -5894,7 +5918,13 @@ async function getAll(env, token, request, opts) {
   const protocolKey = records.map((r) => `${r.machine}=${(protocolMap.get(r.machine) || []).join("+")}`).join(";") + "#" + await disabledCacheRev(disabledGlobal);
   const key = subCacheKey("all" + (rules ? ":" + rules.rev : "") + "|" + protocolKey + filterKey(filter), format, order, records);
   const hit = subCacheGet(key);
-  if (hit) return cachedSubResponse(hit, { ...baseHeaders, "x-nodes": String(hit.nodes), "x-sub-cache": "hit" });
+  if (hit) return cachedSubResponse(hit, {
+    ...baseHeaders,
+    "x-nodes": String(hit.nodes),
+    ...(filter.protos.length ? { "x-proto": filter.protos.join(",") } : {}),
+    ...(filter.tunnel ? { "x-tunnel": filter.tunnel } : {}),
+    "x-sub-cache": "hit",
+  });
 
   const rank = new Map(order.map((m, i) => [m, i]));
   const items = [];
@@ -6812,11 +6842,11 @@ function parseShadowsocks(link) {
       userinfo = safeDecode(raw.slice(0, at));
       hostport = safeDecode(raw.slice(at + 1)).replace(/\/+$/, "");
       if (!userinfo.includes(":")) {
-        try { userinfo = decodeBase64(userinfo.padEnd(userinfo.length + ((4 - (userinfo.length % 4)) % 4), "=")); } catch { /* 明文形式，保持原样 */ }
+        try { userinfo = decodeBase64(userinfo); } catch { /* 明文形式，保持原样 */ }
       }
     } else {
       let decoded = "";
-      try { decoded = decodeBase64(safeDecode(raw).padEnd(raw.length + ((4 - (raw.length % 4)) % 4), "=")); } catch { return null; }
+      try { decoded = decodeBase64(safeDecode(raw)); } catch { return null; }
       const dAt = decoded.lastIndexOf("@");
       if (dAt < 1) return null;
       userinfo = decoded.slice(0, dAt);
@@ -6903,7 +6933,10 @@ function parseLink(link) {
     if (kind === "anytls") return { ...base, password: safeDecode(u.username), tls: true, sni: q.get("sni") || "" };
     if (kind === "hysteria2" || kind === "hy2") return { ...base, kind: "hy2", password: safeDecode(u.username), tls: true, sni: q.get("sni") || "", obfs: q.get("obfs") || "", obfsPassword: q.get("obfs-password") || "" };
     if (kind === "tuic") return { ...base, uuid: safeDecode(u.username), password: safeDecode(u.password), tls: true, sni: q.get("sni") || "", congestion: q.get("congestion_control") || "bbr", relay: q.get("udp_relay_mode") || "native" };
-    if (kind === "trojan") return { ...base, password: safeDecode(u.username), tls: true, sni: q.get("sni") || "", network: q.get("type") || "tcp", path: q.get("path") || "", host: q.get("host") || "" };
+    if (kind === "trojan") {
+      const security = (q.get("security") || "").toLowerCase();
+      return { ...base, password: safeDecode(u.username), tls: true, reality: security === "reality", sni: q.get("sni") || "", network: q.get("type") || "tcp", path: q.get("path") || "", host: q.get("host") || "", pbk: q.get("pbk") || "", sid: q.get("sid") || "", fp: q.get("fp") || "chrome" };
+    }
     if (kind === "socks5" || kind === "socks") return { ...base, kind: "socks5", username: safeDecode(u.username), password: safeDecode(u.password), tls: false, sni: "" };
     return null;
   } catch { return null; }
@@ -7166,6 +7199,12 @@ function clashProxyLines(entries) {
     } else if (p.kind === "trojan") {
       lines.push(`    password: ${yamlString(p.password)}`);
       if (p.sni) lines.push(`    sni: ${yamlString(p.sni)}`);
+      if (p.reality && p.pbk) {
+        lines.push("    reality-opts:");
+        lines.push(`      public-key: ${yamlString(p.pbk)}`);
+        if (p.sid) lines.push(`      short-id: ${yamlString(p.sid)}`);
+        lines.push(`    client-fingerprint: ${yamlString(p.fp || "chrome")}`);
+      }
       if (p.insecure) lines.push("    skip-cert-verify: true");
       if (isWsTransport(p)) {
         lines.push("    network: ws");
@@ -7732,7 +7771,13 @@ async function sha256Hex(text) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 function decodeBase64(text) {
-  const binary = atob(text);
+  /* SIP002 的 userinfo 和部分 vmess 链接用 URL-safe base64，且可能不带 = 补齐；
+     atob 只认标准字母表 + 补齐后的长度，这里先归一化再解。 */
+  let value = String(text == null ? "" : text).replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  const pad = value.length % 4;
+  if (pad === 1) throw new Error("invalid base64");
+  if (pad) value += "=".repeat(4 - pad);
+  const binary = atob(value);
   const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
   return new TextDecoder().decode(bytes);
 }
