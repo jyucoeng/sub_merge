@@ -4172,7 +4172,7 @@ async function handleRequest(request, env) {
       ok: true,
       used: Object.keys(known).map((key) => ({ name: key, purpose: known[key], set: present.includes(key) })),
       present,
-      unused: present.filter((key) => !(key in known)),
+      unused: present.filter((key) => !Object.prototype.hasOwnProperty.call(known, key)),
     });
   }
 
@@ -4311,6 +4311,26 @@ async function handleRequest(request, env) {
      Worker 会替用户去访问任意地址，所以：只放行 http/https；回环、私网、
      链路本地、CGNAT、广播组播一律拒（云环境里这些指向元数据服务）；
      跳转自己跟、最多 3 跳，每一跳重新过一遍上面两条；10 秒超时、512KB 上限。 */
+  /* 把 IPv6 地址展开成 8 个 16 位整数；解析不了返回 null。 */
+  function ipv6Groups(host) {
+    const parts = String(host || "").split("::");
+    if (parts.length > 2) return null;
+    const left = parts[0] ? parts[0].split(":") : [];
+    const right = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
+    let groups = left;
+    if (parts.length === 2) {
+      const fill = 8 - left.length - right.length;
+      if (fill < 0) return null;
+      groups = left.concat(Array(fill).fill("0"), right);
+    }
+    if (groups.length !== 8) return null;
+    const out = [];
+    for (const part of groups) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+      out.push(parseInt(part, 16));
+    }
+    return out;
+  }
   function isPrivateHostname(hostname) {
     /* URL 会把 IPv4 末尾的点吃掉，但 localhost. / foo.internal. 这类域名会保留，
        不剥掉就能绕过下面的后缀判断。 */
@@ -4318,15 +4338,6 @@ async function handleRequest(request, env) {
     if (!h) return true;
     if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
     if (h === "::1" || h === "::") return true;
-    /* IPv6 要按数值判断网段：字符串前缀只认 fe80: 和四位 fc/fd，
-       会漏掉 fe80::/10 里的 fe90/febf，也漏掉组播 ff00::/8。 */
-    if (h.indexOf(":") !== -1) {
-      const head = h.split(":")[0];
-      const first = /^[0-9a-f]{1,4}$/.test(head) ? parseInt(head, 16) : 0;
-      if ((first & 0xfe00) === 0xfc00) return true;  /* fc00::/7 唯一本地 */
-      if ((first & 0xffc0) === 0xfe80) return true;  /* fe80::/10 链路本地 */
-      if ((first & 0xff00) === 0xff00) return true;  /* ff00::/8 组播 */
-    }
     const privateV4 = (a, b) => {
       if (a === 0 || a === 10 || a === 127) return true;
       if (a === 169 && b === 254) return true;
@@ -4336,15 +4347,33 @@ async function handleRequest(request, env) {
       if (a >= 224) return true;
       return false;
     };
+    /* IPv6 要按数值判断网段：字符串前缀只认 fe80: 和四位 fc/fd，
+       会漏掉 fe80::/10 里的 fe90/febf，也漏掉组播 ff00::/8。 */
+    if (h.indexOf(":") !== -1) {
+      const groups = ipv6Groups(h);
+      if (groups) {
+        const first = groups[0];
+        if ((first & 0xfe00) === 0xfc00) return true;  /* fc00::/7 唯一本地 */
+        if ((first & 0xffc0) === 0xfe80) return true;  /* fe80::/10 链路本地 */
+        if ((first & 0xffc0) === 0xfec0) return true;  /* fec0::/10 站点本地（已废弃） */
+        if ((first & 0xff00) === 0xff00) return true;  /* ff00::/8 组播 */
+        /* NAT64 前缀不是真实主机，可能把内网 IPv4 编进低 32 位。 */
+        if (first === 0x0064 && groups[1] === 0xff9b) return true;
+        /* 6to4 2002::/16 的高 32 位嵌着 IPv4，内网地址同样拒掉。 */
+        if (first === 0x2002) return privateV4((groups[1] >> 8) & 255, groups[1] & 255);
+        /* IPv6 里嵌着的 IPv4（::ffff:127.0.0.1 会被 URL 规范成 ::ffff:7f00:1）
+           也要按私网处理，否则拿它当跳板就能绕过 127/10/169.254 检查。
+           覆盖 ::a.b.c.d、::ffff:a.b.c.d 与 ::ffff:0:a.b.c.d 三种写法。 */
+        if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) {
+          if ((groups[4] === 0 && (groups[5] === 0 || groups[5] === 0xffff))
+            || (groups[4] === 0xffff && groups[5] === 0)) {
+            return privateV4((groups[6] >> 8) & 255, groups[6] & 255);
+          }
+        }
+      }
+    }
     const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
     if (m) return privateV4(Number(m[1]), Number(m[2]));
-    /* IPv6 里嵌着的 IPv4（::ffff:127.0.0.1 会被 URL 规范成 ::ffff:7f00:1）也要按私网处理，
-       否则拿它当跳板就能绕过上面的 127/10/169.254 检查。 */
-    const mapped = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
-    if (mapped) {
-      const hi = parseInt(mapped[1], 16);
-      return privateV4((hi >> 8) & 255, hi & 255);
-    }
     return false;
   }
   function plainFromBase64(raw) {
@@ -4699,6 +4728,10 @@ async function sessionOf(request, env) {
   return null;
 }
 function baseUrl(request) { return new URL(request.url).origin; }
+function presetUrl(base, name, token) {
+  /* token 和名字一样要编码：TOKEN 允许含 / + = ? # 等字符，原样拼进 URL 会被当成路径分隔符/查询/片段。 */
+  return `${base}/sub/p/${encodeURIComponent(name)}/${encodeURIComponent(token || "")}`;
+}
 function dbEnv(env) { return env && env.DB ? env.DB : null; }
 
 /* ---------------- storage: Cloudflare D1 ---------------- */
@@ -5022,20 +5055,24 @@ async function readFormerRows(env) {
 
 async function loadFormerMap(env) {
   const rows = await readFormerRows(env);
-  if (rows.length) return Object.fromEntries(rows.map((r) => [r.alias, r.target]));
-  /* 新表是空的，看看老 settings 里还有没有货。搬完就把旧的删掉，之后就只读表。 */
+  const map = Object.fromEntries(rows.map((r) => [r.alias, r.target]));
+  /* 新表里已经有记录不代表老 settings 行已经搬完：中途失败、并发或恢复备份
+     都可能让两者同时存在，剩下的老记录不能一直搁着不生效。
+     表里的记录更新，同名的优先保留表里的，只补搬缺的别名。 */
   const legacy = await getSetting(env, FORMER_KEY);
-  if (!legacy) return {};
+  if (!legacy) return map;
   try {
     const parsed = JSON.parse(legacy);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return map;
     for (const [alias, target] of Object.entries(parsed)) {
-      if (alias && typeof target === "string" && target) await setFormer(env, alias, target);
+      if (alias && typeof target === "string" && target && !Object.prototype.hasOwnProperty.call(map, alias)) {
+        await setFormer(env, alias, target);
+      }
     }
     await deleteSetting(env, FORMER_KEY);
     const moved = await readFormerRows(env);
     return Object.fromEntries(moved.map((r) => [r.alias, r.target]));
-  } catch { return {}; }
+  } catch { return map; }
 }
 
 async function setFormer(env, alias, target) {
@@ -5699,7 +5736,7 @@ async function putPreset(request, env, name) {
     .bind(name, label, protos.join(","), tunnel, machinesKey, format, token, existing ? existing.created_at : now, now, skipsKey, membersKey, modeKey, clashMode, sources.join('\x01'))
     .run();
   const saved = await findPreset(env, name);
-  return json({ ok: true, preset: saved, url: `${baseUrl(request)}/sub/p/${encodeURIComponent(name)}/${saved.token || authToken(env)}` });
+  return json({ ok: true, preset: saved, url: presetUrl(baseUrl(request), name, saved.token || authToken(env)) });
 }
 
 async function deletePreset(env, name) {
@@ -5716,7 +5753,7 @@ async function getPresets(env, request) {
   const base = baseUrl(request);
   return json({
     ok: true,
-    presets: list.map((item) => ({ ...item, token: item.token ? "own" : "", url: `${base}/sub/p/${encodeURIComponent(item.name)}/${item.token || authToken(env)}` })),
+    presets: list.map((item) => ({ ...item, token: item.token ? "own" : "", url: presetUrl(base, item.name, item.token || authToken(env)) })),
   });
 }
 
@@ -5740,7 +5777,7 @@ async function togglePresetNode(request, env, name) {
     .bind(name, skips.slice(0, 600).join(""), now)
     .run();
   const saved = await findPreset(env, name);
-  return json({ ok: true, preset: saved, skipped: saved.skips.length, url: `${baseUrl(request)}/sub/p/${encodeURIComponent(name)}/${saved.token || authToken(env)}` });
+  return json({ ok: true, preset: saved, skipped: saved.skips.length, url: presetUrl(baseUrl(request), name, saved.token || authToken(env)) });
 }
 
 const LINK_CODE_RE = /^[a-z0-9][a-z0-9_-]{3,31}$/;
@@ -6520,6 +6557,9 @@ async function deleteMachine(env, machine) {
   if (!MACHINE_RE.test(machine)) return json({ ok: false, error: "invalid machine name" }, 400);
   /* 先读一份：下面要拿它的节点身份去清全局排除清单 */
   const record = await loadRecord(env, machine);
+  /* 不存在的名字照报「已删除」会骗人；如果它正好是某台机器的旧名，更不能把
+     改名重定向顺手删掉——脚本还按旧名上报时就会另起一台，历史节点被拆开。 */
+  if (!record) return json({ ok: false, error: "subscription not found" }, 404);
   /* 老 settings 里的改名记录先搬进表、缺表就补建，否则下面删不掉指向这台机器的旧名，
      脚本再按旧名上报时机器会「诈尸」。 */
   await loadFormerMap(env);
@@ -6533,21 +6573,22 @@ async function deleteMachine(env, machine) {
   /* 协议筛选是按机器存的。机器删了这条设置就成了孤儿，将来同名机器再建出来，
      会莫名其妙只显示一部分协议，还查不出是哪来的。 */
   await deleteSetting(env, protocolKey(machine));
-  /* 老版本按机器存的排除键，虽然已经迁到全局，残留的也一并清掉 */
+  /* 老版本按机器存的排除键先并进全局清单，再删这台机器的旧键：
+     如果先删旧键再读全局清单，这台机器和别的机器共享的节点身份会从排除清单里
+     一起消失，别的机器上被排除的节点就悄悄重新进了订阅。 */
+  await migrateDisabledKeys(env);
   await deleteSetting(env, disabledKey(machine));
 
   /* 全局排除清单按「节点身份 = 去掉 #名字 的链接」存。只有所有机器里都没了这个节点才清掉身份；
      别的机器还留着同一节点时不能删，否则删一台机器会把剩下那台上的排除状态悄悄解除。 */
-  if (record) {
-    const ids = recordNodeIds(record);
-    if (ids.size) {
-      const global = await loadDisabledGlobal(env);
-      const remaining = new Set();
-      for (const other of await loadAllRecords(env)) for (const id of recordNodeIds(other)) remaining.add(id);
-      let changed = false;
-      for (const id of ids) if (!remaining.has(id) && global.delete(id)) changed = true;
-      if (changed) await saveDisabledGlobal(env, [...global]);
-    }
+  const ids = recordNodeIds(record);
+  if (ids.size) {
+    const global = await loadDisabledGlobal(env);
+    const remaining = new Set();
+    for (const other of await loadAllRecords(env)) for (const id of recordNodeIds(other)) remaining.add(id);
+    let changed = false;
+    for (const id of ids) if (!remaining.has(id) && global.delete(id)) changed = true;
+    if (changed) await saveDisabledGlobal(env, [...global]);
   }
 
   /* 按机器名筛选的档案：把这个名字从筛选列表里摘掉，别留个永远匹配不到的空位。
@@ -6633,6 +6674,9 @@ async function deleteMachinesBulk(env, rawList) {
   const dead = new Set(existing);
   /* 老 settings 里的改名记录先搬进表、缺表就补建，下面逐台清理旧名才不会漏。 */
   await loadFormerMap(env);
+  /* 老版本按机器存的排除键先并进全局清单，再逐台删旧键；
+     否则被删机器和剩余机器共享的节点身份会跟着旧键一起消失。 */
+  await migrateDisabledKeys(env);
 
   /* 逐台只留按主键的删除 */
   for (const name of existing) {
