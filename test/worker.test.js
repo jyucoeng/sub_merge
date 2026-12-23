@@ -3971,3 +3971,147 @@ test("manual and reported nodes are deduped by identity, not by the #name suffix
   assert.equal(reported.auto_nodes.length, 1);
   assert.equal(reported.auto_nodes[0].name, "A");
 });
+
+test("deleting a machine migrates legacy per-machine disabled keys before clearing exclusions", async () => {
+  const linkA = "vless://11111111-1111-4111-8111-111111111111@legacy-shared.example.com:443?security=tls#共享";
+  const linkB = "vless://22222222-2222-4222-8222-222222222222@legacy-bulk.example.com:443?security=tls#批量";
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+
+  /* 单台删除：排除项还只存在老格式的 disabled:<机器> 里 */
+  const singleEnv = makeEnv();
+  for (const name of ["legacy-a", "legacy-b"]) {
+    const res = await call(singleEnv, "PUT", `/api/v1/nodes/${name}`, JSON.stringify({ nodes: [{ link: linkA }] }), jsonAuth);
+    assert.equal(res.status, 200, await res.text());
+  }
+  const singleView = await (await call(singleEnv, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const singleId = singleView.machines[0].nodes[0].id;
+  seedSetting(singleEnv, "disabled:legacy-a", JSON.stringify([singleId]));
+  assert.equal((await call(singleEnv, "GET", `/sub/all/${TOKEN}`)).headers.get("x-nodes"), "0");
+  let res = await call(singleEnv, "DELETE", "/api/v1/machines/legacy-a", null, auth);
+  assert.equal(res.status, 200, await res.text());
+  let after = await (await call(singleEnv, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(after.disabled, [singleId], "单台删除后共享节点在剩余机器上仍要排除");
+  assert.equal((await call(singleEnv, "GET", `/sub/all/${TOKEN}`)).headers.get("x-nodes"), "0");
+
+  /* 批量删除：同样的老格式排除项 */
+  const bulkEnv = makeEnv();
+  for (const name of ["bulk-a", "bulk-b"]) {
+    const res = await call(bulkEnv, "PUT", `/api/v1/nodes/${name}`, JSON.stringify({ nodes: [{ link: linkB }] }), jsonAuth);
+    assert.equal(res.status, 200, await res.text());
+  }
+  const bulkView = await (await call(bulkEnv, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const bulkId = bulkView.machines[0].nodes[0].id;
+  seedSetting(bulkEnv, "disabled:bulk-a", JSON.stringify([bulkId]));
+  res = await call(bulkEnv, "POST", "/api/v1/machines/bulk-delete", JSON.stringify({ machines: ["bulk-a"] }), auth);
+  assert.equal(res.status, 200, await res.text());
+  after = await (await call(bulkEnv, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(after.disabled, [bulkId], "批量删除后共享节点在剩余机器上仍要排除");
+  assert.equal((await call(bulkEnv, "GET", `/sub/all/${TOKEN}`)).headers.get("x-nodes"), "0");
+});
+
+test("preset urls encode tokens with URL special characters", async () => {
+  const special = "a/b?c#d";
+  const env = makeEnv({ TOKEN: special });
+  const auth = { authorization: `Bearer ${special}`, "content-type": "application/json" };
+  const link = "hysteria2://pw@jp.example.io:443?sni=addons.mozilla.org#东京-hy2";
+  await call(env, "PUT", "/api/v1/nodes/url-box", JSON.stringify({ nodes: [{ link }] }), auth);
+  const fetchPresetUrl = async (url) => {
+    const u = new URL(url);
+    const res = await call(env, "GET", u.pathname + u.search);
+    assert.equal(res.status, 200, "生成的档案链接要能直接拉取：" + url);
+  };
+  let res = await call(env, "PUT", "/api/v1/presets/url-preset", JSON.stringify({ protos: ["hy2"] }), auth);
+  let text = await res.text();
+  assert.equal(res.status, 200, text);
+  let data = JSON.parse(text);
+  await fetchPresetUrl(data.url);
+  const listed = await (await call(env, "GET", "/api/v1/presets", null, auth)).json();
+  await fetchPresetUrl(listed.presets.find((p) => p.name === "url-preset").url);
+  res = await call(env, "POST", "/api/v1/presets/url-preset/toggle", JSON.stringify({ id: "x", on: false }), auth);
+  text = await res.text();
+  assert.equal(res.status, 200, text);
+  data = JSON.parse(text);
+  await fetchPresetUrl(data.url);
+});
+
+test("deleting a nonexistent machine returns 404 and keeps rename redirects", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@keep.example.com:443?security=tls#keep";
+  await call(env, "PUT", "/api/v1/nodes/old-alias", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  const renamed = await call(env, "POST", "/api/v1/machines/old-alias/rename", JSON.stringify({ to: "live-machine" }), jsonAuth);
+  assert.equal(renamed.status, 200, await renamed.text());
+
+  let res = await call(env, "DELETE", "/api/v1/machines/old-alias", null, auth);
+  assert.equal(res.status, 404, "旧名不是一台存在的机器，删除应该 404");
+  res = await call(env, "DELETE", "/api/v1/machines/never-existed", null, auth);
+  assert.equal(res.status, 404);
+
+  res = await call(env, "POST", "/api/v1/report/old-alias", b64(link), auth);
+  assert.equal(res.status, 200, await res.text());
+  const list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  assert.deepEqual(list.machines.map((m) => m.machine), ["live-machine"], "删旧名失败不能把改名重定向一起删掉");
+});
+
+test("legacy machine_former row is migrated even when the table already has rows", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@former.example.com:443?security=tls#f";
+  await call(env, "PUT", "/api/v1/nodes/live", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  await call(env, "PUT", "/api/v1/nodes/other", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  const renamed = await call(env, "POST", "/api/v1/machines/other/rename", JSON.stringify({ to: "other2" }), jsonAuth);
+  assert.equal(renamed.status, 200, await renamed.text());
+
+  seedSetting(env, "machine_former", JSON.stringify({ old: "live" }));
+  const res = await call(env, "POST", "/api/v1/report/old", b64(link), auth);
+  assert.equal(res.status, 200, await res.text());
+  const list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  assert.deepEqual(list.machines.map((m) => m.machine).sort(), ["live", "other2"], "新表非空时老 settings 里的重定向也要生效");
+  const exported = await (await call(env, "GET", "/api/v1/admin/export", null, auth)).json();
+  assert.ok(!exported.data.settings.some((row) => row.key === "machine_former"), "搬完把老的 settings row 删掉");
+});
+
+test("sub/fetch refuses site-local, NAT64, 6to4 and translated private IPv6 hosts", async () => {
+  const env = makeEnv();
+  const auth = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+  const node = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls#香港-A";
+  const realFetch = globalThis.fetch;
+  const called = [];
+  globalThis.fetch = async (url) => {
+    called.push(String(url));
+    return new Response(node, { status: 200 });
+  };
+  try {
+    for (const url of [
+      "http://[fec0::1]/sub",
+      "http://[::ffff:0:169.254.169.254]/sub",
+      "http://[64:ff9b::169.254.169.254]/sub",
+      "http://[64:ff9b:1::169.254.169.254]/sub",
+      "http://[2002:7f00:1::]/sub",
+      "http://[2002:a9fe:a9fe::]/sub",
+      "http://[2002:0a00:0001::]/sub",
+    ]) {
+      const res = await call(env, "POST", "/api/v1/sub/fetch", JSON.stringify({ url }), auth);
+      assert.equal(res.status, 400, url);
+    }
+    assert.deepEqual(called, [], "这些内网/转换地址不该真的发出请求");
+
+    const ok = await call(env, "POST", "/api/v1/sub/fetch", JSON.stringify({ url: "http://[2606:4700:4700::1111]/sub" }), auth);
+    assert.equal(ok.status, 200, "普通公网 IPv6 不能被误杀");
+    assert.equal(called.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("admin env flags leftover variables named after Object.prototype keys", async () => {
+  const env = makeEnv({ constructor: "leftover", toString: "leftover" });
+  const res = await call(env, "GET", "/api/v1/admin/env", null, { authorization: `Bearer ${TOKEN}` });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.ok(data.unused.includes("constructor"), "constructor 也要算未使用变量");
+  assert.ok(data.unused.includes("toString"), "toString 也要算未使用变量");
+});
