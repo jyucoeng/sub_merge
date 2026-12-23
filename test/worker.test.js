@@ -3824,3 +3824,98 @@ test("tuic congestion and relay values cannot inject extra lines into clash outp
   assert.equal(out.congestion_control, "bbr");
   assert.equal(out.udp_relay_mode, "native");
 });
+
+test("machine names that collide with Object.prototype keys still accept reports", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const link = "vless://11111111-1111-4111-8111-111111111111@proto.example.com:443?security=tls#n";
+  for (const name of ["toString", "constructor", "valueOf", "hasOwnProperty", "isPrototypeOf"]) {
+    const res = await call(env, "POST", `/api/v1/report/${name}`, b64(link), auth);
+    const text = await res.text();
+    assert.equal(res.status, 200, `${name}: ${text}`);
+    assert.equal(JSON.parse(text).machine, name);
+  }
+  const list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  assert.deepEqual(list.machines.map((m) => m.machine).sort(), ["constructor", "hasOwnProperty", "isPrototypeOf", "toString", "valueOf"].sort());
+});
+
+test("long node identities can be disabled and stay disabled", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const long = "A".repeat(1500);
+  const link = `vless://11111111-1111-4111-8111-111111111111@long.example.com:443?security=reality&sni=www.microsoft.com&pbk=${long}&sid=01&type=tcp#长节点`;
+  const put = await call(env, "PUT", "/api/v1/nodes/long-mach", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  assert.equal(put.status, 200, await put.text());
+
+  const view = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  const id = view.machines[0].nodes[0].id;
+  assert.ok(id.length > 1024, "测试节点身份必须超过旧版的 1024 上限");
+
+  let res = await call(env, "PUT", "/api/v1/sub/disabled", JSON.stringify({ disabled: [id] }), jsonAuth);
+  assert.equal(res.status, 200);
+  let data = await res.json();
+  assert.deepEqual(data.disabled, [id], "长节点身份不能被静默过滤掉");
+  assert.equal(data.stats.enabled, 0);
+  assert.equal((await call(env, "GET", `/sub/long-mach/${TOKEN}`)).headers.get("x-nodes"), "0");
+  let after = await (await call(env, "GET", "/api/v1/sub/nodes", null, auth)).json();
+  assert.deepEqual(after.disabled, [id], "重新读取排除清单时也要保留长身份");
+
+  await call(env, "PUT", "/api/v1/sub/disabled", JSON.stringify({ disabled: [] }), jsonAuth);
+  res = await call(env, "PUT", "/api/v1/nodes/long-mach/disabled", JSON.stringify({ disabled: [id] }), jsonAuth);
+  assert.equal(res.status, 200);
+  data = await res.json();
+  assert.deepEqual(data.disabled, [id]);
+  assert.equal(data.nodes, 0);
+  assert.equal((await call(env, "GET", `/sub/long-mach/${TOKEN}`)).headers.get("x-nodes"), "0");
+});
+
+test("malformed percent-encoded path segments return 4xx instead of 500", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@a.example.com:443?security=tls#n";
+  const cases = [
+    ["GET", `/sub/%E0%A4%A/${TOKEN}`, null, auth],
+    ["GET", `/sub/p/%E0%A4%A/${TOKEN}`, null, auth],
+    ["GET", "/s/%E0%A4%A", null, auth],
+    ["POST", "/api/v1/report/%E0%A4%A", b64(link), auth],
+    ["DELETE", `/api/v1/machines/%E0%A4%A?token=${encodeURIComponent(TOKEN)}`, null, auth],
+    ["PUT", "/api/v1/nodes/%E0%A4%A", JSON.stringify({ nodes: [{ link }] }), auth],
+  ];
+  for (const [method, path, body, headers] of cases) {
+    const res = await call(env, method, path, body, headers);
+    assert.ok(res.status >= 400 && res.status < 500, `${method} ${path} -> ${res.status}: ${await res.text()}`);
+  }
+});
+
+test("manual and reported nodes are deduped by identity, not by the #name suffix", async () => {
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const base = "vless://11111111-1111-4111-8111-111111111111@dup.example.com:443?security=tls";
+  const a = base + "#A";
+  const b = base + "#B";
+
+  let res = await call(env, "PUT", "/api/v1/nodes/dup-manual", JSON.stringify({ nodes: [{ link: a }, { link: b }] }), jsonAuth);
+  const putText = await res.text();
+  assert.equal(res.status, 200, putText);
+  let data = JSON.parse(putText);
+  assert.equal(data.manual_nodes.length, 1, "同一身份只存一条手动节点");
+  assert.equal(data.manual_nodes[0].name, "A");
+  assert.equal(data.nodes.length, 1);
+  const panel = await (await call(env, "GET", "/api/v1/nodes/dup-manual", null, auth)).json();
+  assert.equal(panel.manual_nodes.length, 1);
+  assert.equal(panel.all_nodes.length, 1);
+  const sub = unb64(await (await call(env, "GET", `/sub/dup-manual/${TOKEN}`)).text()).split("\n").filter(Boolean);
+  assert.equal(sub.length, 1);
+
+  res = await call(env, "POST", "/api/v1/report/dup-report", b64(`${a}\n${b}`), auth);
+  const repText = await res.text();
+  assert.equal(res.status, 200, repText);
+  data = JSON.parse(repText);
+  assert.equal(data.auto_nodes, 1);
+  assert.equal(data.nodes, 1);
+  const reported = await (await call(env, "GET", "/api/v1/nodes/dup-report", null, auth)).json();
+  assert.equal(reported.auto_nodes.length, 1);
+  assert.equal(reported.auto_nodes[0].name, "A");
+});

@@ -4281,7 +4281,7 @@ async function handleRequest(request, env) {
   m = path.match(/^\/api\/v1\/report\/([^/]+)$/);
   if (m) {
     if (request.method !== "POST") return methodNotAllowed("POST");
-    return report(request, env, decodeURIComponent(m[1]));
+    return report(request, env, safeDecode(m[1]));
   }
 
   /* ② 的自定义显示顺序单独一个入口：只改顺序，不动节点本身，所以不和 PUT /nodes/:machine
@@ -4291,14 +4291,14 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
     if (request.method !== "PUT") return methodNotAllowed("PUT");
-    return putNodeOrder(request, env, decodeURIComponent(m[1]));
+    return putNodeOrder(request, env, safeDecode(m[1]));
   }
 
   m = path.match(/^\/api\/v1\/nodes\/([^/]+)$/);
   if (m) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
-    const machine = decodeURIComponent(m[1]);
+    const machine = safeDecode(m[1]);
     if (!MACHINE_RE.test(machine)) return json({ ok: false, error: "invalid machine name" }, 400);
     if (request.method === "GET") return getNodeConfig(env, machine);
     if (request.method === "PUT") return putNodeConfig(request, env, machine);
@@ -4444,7 +4444,7 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
     if (request.method !== "PUT") return methodNotAllowed("PUT");
-    return putDisabled(request, env, decodeURIComponent(m[1]));
+    return putDisabled(request, env, safeDecode(m[1]));
   }
 
   m = path.match(/^\/api\/v1\/nodes\/([^/]+)\/protocols$/);
@@ -4452,7 +4452,7 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
     if (request.method !== "PUT") return methodNotAllowed("PUT");
-    return putProtocols(request, env, decodeURIComponent(m[1]));
+    return putProtocols(request, env, safeDecode(m[1]));
   }
 
   m = path.match(/^\/api\/v1\/machines\/([^/]+)\/reset$/);
@@ -4460,13 +4460,13 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
     if (request.method !== "POST") return methodNotAllowed("POST");
-    return resetMachine(env, decodeURIComponent(m[1]));
+    return resetMachine(env, safeDecode(m[1]));
   }
 
   m = path.match(/^\/api\/v1\/machines\/([^/]+)\/sources\/([^/]+)$/);
   if (m) {
     if (request.method !== "DELETE") return methodNotAllowed("DELETE");
-    return deleteSource(env, decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+    return deleteSource(env, safeDecode(m[1]), safeDecode(m[2]));
   }
 
   m = path.match(/^\/api\/v1\/machines\/([^/]+)\/rename$/);
@@ -4474,7 +4474,7 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
     if (request.method !== "POST") return methodNotAllowed("POST");
-    return renameMachine(request, env, decodeURIComponent(m[1]));
+    return renameMachine(request, env, safeDecode(m[1]));
   }
 
   m = path.match(/^\/api\/v1\/machines\/order$/);
@@ -4508,7 +4508,7 @@ async function handleRequest(request, env) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (!dbEnv(env)) return missingConfig("DB");
     if (request.method === "GET" && !m[1]) return listMachines(env);
-    if (request.method === "DELETE" && m[1]) return deleteMachine(env, decodeURIComponent(m[1]));
+    if (request.method === "DELETE" && m[1]) return deleteMachine(env, safeDecode(m[1]));
     return methodNotAllowed("GET, DELETE");
   }
 
@@ -4548,7 +4548,7 @@ async function handleRequest(request, env) {
   m = path.match(/^\/api\/v1\/presets\/([^/]+)$/);
   if (m) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
-    const name = decodeURIComponent(m[1]);
+    const name = safeDecode(m[1]);
     if (request.method === "PUT") return putPreset(request, env, name);
     if (request.method === "DELETE") return deletePreset(env, name);
     return methodNotAllowed("PUT, DELETE");
@@ -4558,7 +4558,7 @@ async function handleRequest(request, env) {
   if (m) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (request.method !== "POST") return methodNotAllowed("POST");
-    return togglePresetNode(request, env, decodeURIComponent(m[1]));
+    return togglePresetNode(request, env, safeDecode(m[1]));
   }
 
   m = path.match(/^\/api\/v1\/links$/);
@@ -4573,37 +4573,37 @@ async function handleRequest(request, env) {
   if (m) {
     if (!authToken(env)) return missingConfig("SUB_TOKEN");
     if (request.method !== "DELETE") return methodNotAllowed("DELETE");
-    return deleteLink(env, decodeURIComponent(m[1]));
+    return deleteLink(env, safeDecode(m[1]));
   }
 
   m = path.match(/^\/s\/([^/]+)$/);
   if (m) {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return serveShortLink(env, decodeURIComponent(m[1]), request);
+    return serveShortLink(env, safeDecode(m[1]), request);
   }
 
   m = path.match(/^\/sub\/p\/([^/]+)\/([^/]+)$/);
   if (m) {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return servePreset(env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), request);
+    return servePreset(env, safeDecode(m[1]), safeDecode(m[2]), request);
   }
 
   m = path.match(/^\/sub\/all\/([^/]+)$/);
   if (m) {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return getAll(env, decodeURIComponent(m[1]), request);
+    return getAll(env, safeDecode(m[1]), request);
   }
 
   m = path.match(/^\/sub\/([^/]+)$/);
   if (m) {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return getAll(env, decodeURIComponent(m[1]), request);
+    return getAll(env, safeDecode(m[1]), request);
   }
 
   m = path.match(/^\/sub\/([^/]+)\/([^/]+)$/);
   if (m) {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return getOne(env, decodeURIComponent(m[1]), decodeURIComponent(m[2]), request);
+    return getOne(env, safeDecode(m[1]), safeDecode(m[2]), request);
   }
 
   // 非接口路径一律 404：随便扫域名的人看不到任何东西，界面只认 /ui
@@ -5053,7 +5053,12 @@ async function formerTargetOf(env, alias) {
 function resolveFormer(map, machine) {
   let cur = machine;
   const seen = new Set([cur]);
-  while (map[cur] && !seen.has(map[cur])) { cur = map[cur]; seen.add(cur); }
+  /* 必须只认 map 自己的键：机器名可以是 toString / constructor 这类合法名字，
+     直接 map[cur] 会摸到 Object.prototype 上的函数，把机器名换成函数后上报被拒。 */
+  while (Object.prototype.hasOwnProperty.call(map, cur) && map[cur] && !seen.has(map[cur])) {
+    cur = map[cur];
+    seen.add(cur);
+  }
   return cur;
 }
 
@@ -5223,7 +5228,9 @@ function parseDisabled(raw) {
   if (!raw) return [];
   try {
     const list = JSON.parse(raw);
-    return Array.isArray(list) ? list.filter((item) => typeof item === "string" && item.length && item.length <= 1024) : [];
+    /* 节点身份就是去掉 #名字 的整条 link；带 pqv 的 vless-reality 链接能到 2.9KB，
+       按旧版 1024 过滤会把长节点从排除清单里静默丢掉，勾了也关不掉。 */
+    return Array.isArray(list) ? list.filter((item) => typeof item === "string" && item.length && item.length <= PRESET_LINK_MAX) : [];
   } catch { return []; }
 }
 
@@ -5246,7 +5253,7 @@ async function saveDisabledGlobal(env, identities) {
   /* 老库按机器存的 disabled:<机器> 会在 loadDisabledGlobal 里并回来；
      写全局清单前先把它们迁走，否则清空/重设排除清单后旧条目又会被读回来。 */
   await migrateDisabledKeys(env);
-  const clean = [...new Set((identities || []).filter((item) => typeof item === "string" && item.length && item.length <= 1024))];
+  const clean = [...new Set((identities || []).filter((item) => typeof item === "string" && item.length && item.length <= PRESET_LINK_MAX))];
   if (!clean.length) {
     await dbEnv(env).prepare("DELETE FROM settings WHERE key = ?1").bind(DISABLED_GLOBAL_KEY).run();
     return [];
@@ -5287,7 +5294,7 @@ async function loadDisabledMap(env) {
 }
 
 async function saveDisabledNodes(env, machine, identities) {
-  const clean = [...new Set((identities || []).filter((item) => typeof item === "string" && item.length && item.length <= 1024))];
+  const clean = [...new Set((identities || []).filter((item) => typeof item === "string" && item.length && item.length <= PRESET_LINK_MAX))];
   if (!clean.length) {
     await dbEnv(env).prepare("DELETE FROM settings WHERE key = ?1").bind(disabledKey(machine)).run();
     return [];
@@ -6836,10 +6843,15 @@ async function normalizeNodes(links, previous, inputs) {
   const seen = new Set();
   for (const raw of links) {
     const link = String(raw || "").trim();
-    if (!link || seen.has(link)) continue;
+    if (!link) continue;
+    /* 同一条节点只看身份（去掉 #名字 之后的部分）：名字不同但连接相同的两条，
+       订阅端 nodesOf 只会保留第一条，这里也不能把两条都存下来，否则手动层
+       数量和节点清单、订阅对不上。 */
+    const ident = linkIdentity(link);
+    if (seen.has(ident)) continue;
     const parsed = parseLink(link);
     if (!parsed) continue;
-    seen.add(link);
+    seen.add(ident);
     const id = (await sha256Hex(link)).slice(0, 16);
     const old = prev.get(link) || {};
     const input = inputMap.get(link) || {};
