@@ -5006,7 +5006,17 @@ const FORMER_KEY = "machine_former";
 async function readFormerRows(env) {
   const db = dbEnv(env);
   if (!db) return [];
-  const { results } = await db.prepare("SELECT alias, target FROM machine_former").all();
+  let result;
+  try {
+    result = await db.prepare("SELECT alias, target FROM machine_former").all();
+  } catch (error) {
+    /* machine_former 是后加的表：老库没跑过 admin/schema 时还没有它。
+       这里就地补建一次再读，改名/删除/新建机器就不用各自再处理一遍缺表。 */
+    if (!/no such table/i.test(String((error && error.message) || error))) throw error;
+    await initSchema(env);
+    result = await db.prepare("SELECT alias, target FROM machine_former").all();
+  }
+  const { results } = result;
   return (results || []).filter((r) => r && r.alias && r.target);
 }
 
@@ -6189,7 +6199,10 @@ async function putNodeConfig(request, env, machine) {
   const old = await loadRecord(env, machine);
   if (!old && MACHINE_STATUS_SUFFIX.test(machine)) return json({ ok: false, error: MACHINE_STATUS_ERROR }, 400);
   if (!old) {
-    /* 新建机器时如果用的是某个旧名，说明用户就是要这个名字，别再转给改名后的那台 */
+    /* 新建机器时如果用的是某个旧名，说明用户就是要这个名字，别再转给改名后的那台。
+       先把老 settings 里的改名记录搬进新表（缺表会就地补建），否则老的旧名重定向
+       还留在 settings 里，dropFormer 删不到它，以后上报仍会被转走。 */
+    await loadFormerMap(env);
     await dropFormer(env, machine);
   }
   const manualNodes = await normalizeNodes(inputs.map((x) => x.link), old && Array.isArray(old.manual_nodes) ? old.manual_nodes : [], inputs);
@@ -6275,6 +6288,9 @@ async function renameMachine(request, env, machine) {
   if (!old) return json({ ok: false, error: "subscription not found" }, 404);
   const clash = await loadRecord(env, to);
   if (clash) return json({ ok: false, error: "机器名「" + to + "」已经被占用了，换一个", taken: to }, 409);
+  /* 改名记录可能还躺在老 settings 行里、或者老库压根没有 machine_former 表：
+     先读一遍把老数据搬进新表（缺表就地补建），下面的重定向顺延和清理才能生效。 */
+  await loadFormerMap(env);
   const record = { ...old, machine: to, updated_at: new Date().toISOString() };
   await saveRecord(env, record);
   const reports = await loadReports(env, machine);
@@ -6504,6 +6520,9 @@ async function deleteMachine(env, machine) {
   if (!MACHINE_RE.test(machine)) return json({ ok: false, error: "invalid machine name" }, 400);
   /* 先读一份：下面要拿它的节点身份去清全局排除清单 */
   const record = await loadRecord(env, machine);
+  /* 老 settings 里的改名记录先搬进表、缺表就补建，否则下面删不掉指向这台机器的旧名，
+     脚本再按旧名上报时机器会「诈尸」。 */
+  await loadFormerMap(env);
 
   await deleteRecord(env, machine);
   await deleteReports(env, machine);
@@ -6612,6 +6631,8 @@ async function deleteMachinesBulk(env, rawList) {
   const skipped = Math.max(0, (rawList || []).length - existing.length);
   if (!existing.length) return json({ ok: true, deleted: [], presets: [], links: [], skipped: skipped });
   const dead = new Set(existing);
+  /* 老 settings 里的改名记录先搬进表、缺表就补建，下面逐台清理旧名才不会漏。 */
+  await loadFormerMap(env);
 
   /* 逐台只留按主键的删除 */
   for (const name of existing) {
