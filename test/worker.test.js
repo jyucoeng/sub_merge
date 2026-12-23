@@ -332,6 +332,21 @@ function call(env, method, path, body, headers = {}) {
   );
 }
 
+/* 模拟老库还没跑过 admin/schema：machine_former 表不存在，相关 SQL 直接报 no such table。 */
+function dropFormerTable(env) {
+  if (sqlite) {
+    env.DB.sqlite.exec("DROP TABLE IF EXISTS machine_former");
+    return;
+  }
+  const original = env.DB.prepare.bind(env.DB);
+  let exists = false;
+  env.DB.prepare = (sql) => {
+    if (/CREATE TABLE IF NOT EXISTS machine_former/i.test(sql)) { exists = true; return original(sql); }
+    if (/machine_former/i.test(sql) && !exists) throw new Error("D1_ERROR: no such table: machine_former");
+    return original(sql);
+  };
+}
+
 /* 把 new Date() 冻在同一毫秒，用来复现「同一毫秒内连续保存两次」时的缓存键碰撞。 */
 async function withFrozenDate(iso, fn) {
   const RealDate = globalThis.Date;
@@ -639,6 +654,43 @@ test("renaming onto a taken name is refused, onto a former name is allowed with 
   const reused = await (await call(env, "POST", "/api/v1/machines/two/rename", JSON.stringify({ to: "one" }), jsonAuth)).json();
   assert.equal(reused.ok, true);
   assert.equal(reused.was_former_of, "gone", "「one」是 gone 的旧名，得说清楚");
+});
+
+test("old databases without machine_former can still create, rename and delete machines", async () => {
+  /* 老库没跑过 admin/schema 时没有 machine_former 表；改名记录还可能留在老 settings 行里。
+     新建、改名、删除都要能就地补表并把老记录搬过来，不能 500，也不能留下旧名重定向。 */
+  const env = makeEnv();
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  const link = "vless://11111111-1111-4111-8111-111111111111@1.1.1.1:443?security=reality&sni=a.com&pbk=x&sid=1&type=tcp#n1";
+
+  dropFormerTable(env);
+  let res = await call(env, "PUT", "/api/v1/nodes/fresh", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  assert.equal(res.status, 200, "缺表时新建机器不该 500：" + await res.text());
+
+  res = await call(env, "PUT", "/api/v1/nodes/live", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  assert.equal(res.status, 200, await res.text());
+  dropFormerTable(env);
+  seedSetting(env, "machine_former", JSON.stringify({ oldname: "live" }));
+  res = await call(env, "POST", "/api/v1/machines/live/rename", JSON.stringify({ to: "renamed" }), jsonAuth);
+  assert.equal(res.status, 200, "缺表时改名不该 500：" + await res.text());
+  /* 老 settings 里的 oldname → live 要跟着改名一起顺延到 renamed，不能另建一台 oldname */
+  await call(env, "POST", "/api/v1/report/oldname", b64(link), auth);
+  let list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  assert.deepEqual((list.machines || []).map((m) => m.machine).sort(), ["fresh", "renamed"], "老重定向要顺延到新名字");
+
+  res = await call(env, "PUT", "/api/v1/nodes/victim", JSON.stringify({ nodes: [{ link }] }), jsonAuth);
+  assert.equal(res.status, 200, await res.text());
+  dropFormerTable(env);
+  seedSetting(env, "machine_former", JSON.stringify({ ghost: "victim" }));
+  res = await call(env, "DELETE", "/api/v1/machines/victim", null, auth);
+  assert.equal(res.status, 200, "缺表时删除不该 500：" + await res.text());
+  /* 指向 victim 的老重定向要一起清掉，否则按 ghost 上报会把 victim 复活 */
+  await call(env, "POST", "/api/v1/report/ghost", b64(link), auth);
+  list = await (await call(env, "GET", "/api/v1/machines", null, auth)).json();
+  const names = (list.machines || []).map((m) => m.machine);
+  assert.ok(names.includes("ghost"), "删掉后按旧名上报应该新建 ghost");
+  assert.ok(!names.includes("victim"), "victim 不能被老重定向复活");
 });
 
 /* 老版本把整张改名表塞在 settings 的一个 row 里。新表建好后第一次读到空表时
